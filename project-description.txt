@@ -1,0 +1,42 @@
+Mini-Projet : Fouille de Données 1
+Développement d’une Interface Fouille de Données
+Faculté d’Informatique
+Année universitaire 2025-2026
+Objectif du Projet
+L’objectif de ce mini-projet est de concevoir et réaliser une interface interactive per-
+mettant d’automatiser le pipeline complet de la fouille de données : du chargement
+des données à l’évaluation de modèles.
+1
+Description du Travail
+L’étudiant doit développer une interface graphique (utilisant de préférence Streamlit,
+Tkinter ou PyQt) structurée en trois volets principaux. Cette interface servira de base
+de travail réutilisable pour vos futures analyses de données.
+2Structure de l’Interface
+2.1Volet 1 : Prétraitement (Preprocessing)
+Cette partie doit permettre de préparer le dataset avant toute analyse à travers diffe-
+rents boutons. Cette partie doit comprendre tous les traitement vu en TP :
+— Importation : Chargement de fichiers (bases).
+— Exploration : Affichage des statistiques descriptives et des types de données.
+— Nettoyage : Gestion des valeurs manquantes.
+— Normalisation : Mise à l’échelle des données (Min-Max Scaling ou Standardisa-
+tion).
+— Visualisation : Affichage des Boxplots et des Scatter Plots.
+2.2
+Volet 2 : Clustering
+Ce volet permet l’exploration de structures cachées dans les données :
+— Algorithmes : Implémentation de K-Means et du K medoids.
+— Paramétrage : Choix du nombre de clusters (coubre d’Elbow)k.
+— Évaluation : Calcul du score de Silhouette.
+— Visualisation : Projection des clusters en 2D (via PCA si nécessaire).
+12.3
+Volet 3 : Apprentissage Supervisé (Classification)
+Ce volet concerne la construction et l’évaluation de modèles :
+— Partitionnement : Division du dataset en ensembles d’entraînement et de test.
+— Modèles : Intégration de modèles d’apprentissage.
+— Évaluation : Affichage de la Matrice de Confusion et calcul des métriques
+(Accuracy, P recision, Recall, F 1-score).
+3
+Livrables et Évaluation
+1. Code Source : Code structuré, commenté et fonctionnel.
+2. Rapport : Un document PDF expliquant le travail.
+3. Démonstration : Une présentation orale de l’outil

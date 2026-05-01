@@ -330,7 +330,8 @@ def plot_clusters(components: np.ndarray, labels: np.ndarray, title: str):
     ax.set_title(title, fontsize=13, fontweight="bold", pad=10)
     ax.set_xlabel("PC 1", fontsize=10)
     ax.set_ylabel("PC 2", fontsize=10)
-    ax.legend(loc="best", fontsize=9, framealpha=0.8)
+    if 0 < len(unique) <= 12:
+        ax.legend(loc="best", fontsize=9, framealpha=0.8)
     ax.grid(True, linestyle="--", alpha=0.4)
     fig.tight_layout()
     return fig
@@ -347,6 +348,7 @@ for key in (
     "elbow_distortions", "elbow_max_k",
     "dendro_Z", "dendro_title",
     "clust_labels", "clust_comp2d", "clust_algo",
+    "compare_results", "compare_comp2d", "compare_X_hash",
     # supervised
     "comparison_df", "single_model_results",
 ):
@@ -759,6 +761,113 @@ with tab2:
         ax2.grid(axis="y", linestyle="--", alpha=0.4)
         fig2.tight_layout()
         st.pyplot(fig2)
+
+    # ── Compare All Algorithms (3x2 grid) ──
+    st.divider()
+    section("🧩", "06", "Compare All Algorithms")
+
+    _cmp_k_default = locals().get("k_value", min(3, max_k))
+    _cmp_link_default = locals().get("agnes_linkage", "ward")
+    _cmp_eps_default = float(locals().get("eps_val", 0.5))
+    _cmp_ms_default = int(locals().get("min_samp", 5))
+    _cmp_sigma_default = float(locals().get("sigma_val", 1.0))
+
+    col_c1, col_c2, col_c3, col_c4 = st.columns(4)
+    with col_c1:
+        cmp_k = st.slider("k (centroid/hier.)", 2, max(2, max_k), _cmp_k_default, key="cmp_k")
+    with col_c2:
+        cmp_link = st.selectbox("AGNES linkage",
+                                ["ward", "complete", "average", "single"],
+                                index=["ward", "complete", "average", "single"].index(_cmp_link_default),
+                                key="cmp_link")
+    with col_c3:
+        cmp_eps = st.number_input("DBSCAN ε", min_value=0.01, value=_cmp_eps_default,
+                                  step=0.05, format="%.2f", key="cmp_eps")
+        cmp_ms = st.slider("DBSCAN min_samples", 2, 20, _cmp_ms_default, key="cmp_ms")
+    with col_c4:
+        cmp_sigma = st.number_input("DENCLUE σ", min_value=0.01, value=_cmp_sigma_default,
+                                    step=0.1, format="%.2f", key="cmp_sigma")
+
+    if st.button("Compare All Algorithms"):
+        with st.spinner("Running all 6 algorithms…"):
+            _results: dict[str, np.ndarray | None] = {}
+            _n_comp = min(2, min(X_clust.shape))
+            if _n_comp < 2:
+                _comp2d_all = np.column_stack([X_clust[:, 0], np.zeros(len(X_clust))])
+            else:
+                _comp2d_all = PCA(n_components=2).fit_transform(X_clust)
+
+            for _name in ALGOS:
+                try:
+                    if _name == "K-Means":
+                        _lbl = KMeans(n_clusters=cmp_k, random_state=42,
+                                      n_init="auto").fit_predict(X_clust)
+                    elif _name == "K-Medoids":
+                        _lbl = (None if KMedoids is None
+                                else KMedoids(n_clusters=cmp_k, random_state=42).fit_predict(X_clust))
+                    elif _name == "AGNES":
+                        _lbl = AgglomerativeClustering(n_clusters=cmp_k,
+                                                       linkage=cmp_link).fit_predict(X_clust)
+                    elif _name == "DIANA":
+                        _lbl = diana_clustering(X_clust, n_clusters=cmp_k)
+                    elif _name == "DBSCAN":
+                        _lbl = DBSCAN(eps=cmp_eps, min_samples=cmp_ms).fit_predict(X_clust)
+                    elif _name == "DENCLUE":
+                        _lbl = denclue_clustering(X_clust, sigma=cmp_sigma)
+                except Exception:
+                    _lbl = None
+                _results[_name] = _lbl
+
+            st.session_state.compare_results = _results
+            st.session_state.compare_comp2d = _comp2d_all
+
+    if st.session_state.compare_results is not None:
+        _results = st.session_state.compare_results
+        _comp2d_all = st.session_state.compare_comp2d
+
+        fig_grid, axes = make_chart_fig(nrows=3, ncols=2, figsize=(13, 14))
+        axes_flat = axes.flatten()
+
+        for i, _name in enumerate(ALGOS):
+            ax_g = axes_flat[i]
+            _lbl = _results.get(_name)
+            if _lbl is None:
+                ax_g.text(0.5, 0.5, f"{_name}\n(unavailable)",
+                          ha="center", va="center", transform=ax_g.transAxes,
+                          fontsize=12, color="#9CA3AF", fontweight="bold")
+                ax_g.set_xticks([]); ax_g.set_yticks([])
+                for spine in ax_g.spines.values():
+                    spine.set_color("#E5E7EB")
+                continue
+
+            _unique = np.unique(_lbl)
+            for j, uid in enumerate(_unique):
+                mask = _lbl == uid
+                lbl_txt = "Noise" if uid == -1 else f"C{uid}"
+                clr = "#94A3B8" if uid == -1 else PALETTE[j % len(PALETTE)]
+                ax_g.scatter(_comp2d_all[mask, 0], _comp2d_all[mask, 1],
+                             c=clr, label=lbl_txt, s=22, alpha=0.85,
+                             edgecolors="white", linewidths=0.3)
+
+            _valid = _lbl != -1
+            _n_cl = len(np.unique(_lbl[_valid]))
+            _sil_txt = ""
+            if _n_cl >= 2 and _valid.sum() >= 2:
+                try:
+                    _sil = silhouette_score(X_clust[_valid], _lbl[_valid])
+                    _sil_txt = f"  ·  Silhouette = {_sil:.3f}"
+                except Exception:
+                    pass
+            ax_g.set_title(f"{_name}  ·  {_n_cl} clusters{_sil_txt}",
+                           fontsize=11, fontweight="bold")
+            ax_g.set_xlabel("PC 1", fontsize=9)
+            ax_g.set_ylabel("PC 2", fontsize=9)
+            if 0 < len(_unique) <= 12:
+                ax_g.legend(loc="best", fontsize=7, framealpha=0.85)
+            ax_g.grid(True, linestyle="--", alpha=0.4)
+
+        fig_grid.tight_layout()
+        st.pyplot(fig_grid)
 
 # ═══════════════════════════════════════════════════════════════════
 # VOLET 3 — SUPERVISED LEARNING

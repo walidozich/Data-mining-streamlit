@@ -25,6 +25,7 @@ from sklearn.preprocessing import MinMaxScaler, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils.multiclass import type_of_target
 
+from classifiers import KNNClassifier, best_k
 from clustering import denclue_clustering, diana_clustering, find_elbow_k
 
 warnings.filterwarnings("ignore")
@@ -321,6 +322,81 @@ st.markdown(
     '<p style="color:#64748B;margin-bottom:16px">Interactive Data Analysis Workbench</p>',
     unsafe_allow_html=True,
 )
+
+# ── Classifiers ───────────────────────────────────────────────────────────────
+CLASSIFIERS = ["Logistic Regression", "Decision Tree", "Random Forest", "k-NN"]
+KNN_MAX_K = 10
+
+
+def classification_metrics(y_true, y_pred) -> dict:
+    avg = "weighted"
+    return {
+        "Accuracy":  accuracy_score(y_true, y_pred),
+        "Precision": precision_score(y_true, y_pred, average=avg, zero_division=0),
+        "Recall":    recall_score(y_true, y_pred, average=avg, zero_division=0),
+        "F1-Score":  f1_score(y_true, y_pred, average=avg, zero_division=0),
+    }
+
+
+def train_classifier(name: str, X_tr, y_tr, X_te, y_te):
+    """Fit `name` on the training set and predict the test set.
+
+    Returns (y_pred, fitted_model, extras); extras holds algorithm-specific
+    results shown in the detailed view (e.g. the k-NN sweep).
+    """
+    extras = {}
+    if name == "k-NN":
+        # TP1: try k = 1..10, keep the k with the highest precision.
+        max_k = min(KNN_MAX_K, len(X_tr))
+        model = KNNClassifier(k=max_k).fit(X_tr, y_tr)
+        dist = model.distances(X_te)
+        sweep = []
+        for k in range(1, max_k + 1):
+            model.k = k
+            sweep.append({"k": k, **classification_metrics(y_te, model.predict_from_distances(dist))})
+        model.k = best_k(sweep)
+        extras = {"knn_sweep": sweep, "best_k": model.k}
+        return model.predict_from_distances(dist), model, extras
+
+    lr_solver = "liblinear" if y_tr.nunique() <= 2 else "lbfgs"
+    model = {
+        "Logistic Regression": lambda: LogisticRegression(solver=lr_solver, max_iter=500),
+        "Decision Tree":       lambda: DecisionTreeClassifier(random_state=42),
+        "Random Forest":       lambda: RandomForestClassifier(random_state=42),
+    }[name]()
+    model.fit(X_tr, y_tr)
+    return model.predict(X_te), model, extras
+
+
+def render_knn_sweep(sweep: list[dict], k_best: int):
+    """TP1 §8-9: metrics for every k and the chosen k (highest precision)."""
+    st.divider()
+    section("🔢", "k-NN", "Choice of k")
+    c1, c2 = st.columns([1, 3])
+    c1.metric("Best k", k_best)
+    c2.caption(
+        "k = 1…10 tried on the test set (as in TP1); best k = highest precision, "
+        "smallest k on ties. Features are z-scored with training-set statistics only."
+    )
+    sweep_df = pd.DataFrame(sweep)
+    fig, ax = make_chart_fig(figsize=(8, 3.8))
+    for i, metric in enumerate(["Accuracy", "Precision", "Recall", "F1-Score"]):
+        ax.plot(sweep_df["k"], sweep_df[metric], "o-", color=PALETTE[i], label=metric, linewidth=2)
+    ax.axvline(k_best, color="#94A3B8", linestyle="--", linewidth=1.5)
+    ax.set_xticks(sweep_df["k"])
+    ax.set_xlabel("k")
+    ax.set_ylabel("Score")
+    ax.set_title("k-NN — Metrics per k", fontweight="bold")
+    ax.legend(fontsize=9, framealpha=0.85)
+    ax.grid(True, linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+    st.dataframe(
+        sweep_df.style.format({m: "{:.4f}" for m in ["Accuracy", "Precision", "Recall", "F1-Score"]})
+        .highlight_max(subset=["Precision"], color="#FEE2E2"),
+        hide_index=True, width="stretch",
+    )
+
 
 tab1, tab2, tab3 = st.tabs(["⚙️  Preprocessing", "🔵  Clustering", "🎯  Supervised Learning"])
 
@@ -958,32 +1034,19 @@ def render_supervised():
 
     # ── Model Comparison ──
     section("🏆", "02", "Model Comparison")
-    st.caption("Train all three classifiers at once and rank them by F1-Score.")
+    st.caption("Train every classifier at once and rank them by F1-Score.")
 
     if st.button("Compare All Models"):
         _X_tr = st.session_state.X_train
         _X_te = st.session_state.X_test
         _y_tr = st.session_state.y_train
         _y_te = st.session_state.y_test
-        _avg  = "weighted"
-        _lr_solver = "liblinear" if _y_tr.nunique() <= 2 else "lbfgs"
-        _clfs = {
-            "Logistic Regression": LogisticRegression(solver=_lr_solver, max_iter=500),
-            "Decision Tree":       DecisionTreeClassifier(random_state=42),
-            "Random Forest":       RandomForestClassifier(random_state=42),
-        }
         _results = []
         with st.spinner("Training all models…"):
-            for _name, _clf in _clfs.items():
-                _clf.fit(_X_tr, _y_tr)
-                _yp = _clf.predict(_X_te)
-                _results.append({
-                    "Model":     _name,
-                    "Accuracy":  accuracy_score(_y_te, _yp),
-                    "Precision": precision_score(_y_te, _yp, average=_avg, zero_division=0),
-                    "Recall":    recall_score(_y_te, _yp, average=_avg, zero_division=0),
-                    "F1-Score":  f1_score(_y_te, _yp, average=_avg, zero_division=0),
-                })
+            for _name in CLASSIFIERS:
+                _yp, _, _extras = train_classifier(_name, _X_tr, _y_tr, _X_te, _y_te)
+                _label = f"k-NN (k={_extras['best_k']})" if _name == "k-NN" else _name
+                _results.append({"Model": _label, **classification_metrics(_y_te, _yp)})
         _comp_df = (pd.DataFrame(_results)
                     .sort_values("F1-Score", ascending=False)
                     .reset_index(drop=True))
@@ -1009,14 +1072,14 @@ def render_supervised():
         # Grouped bar chart
         _metrics_names = ["Accuracy", "Precision", "Recall", "F1-Score"]
         _x = np.arange(len(_metrics_names))
-        _w = 0.24
+        _w = 0.8 / len(_cdf)
         fig_cmp, ax_cmp = make_chart_fig(figsize=(9, 4.5))
         for _i, (_, _row) in enumerate(_cdf.iterrows()):
             _vals = [_row["Accuracy"], _row["Precision"], _row["Recall"], _row["F1-Score"]]
             _b = ax_cmp.bar(_x + _i * _w, _vals, _w - 0.02,
                             label=_row["Model"], color=PALETTE[_i % len(PALETTE)],
                             alpha=0.88, edgecolor="white", linewidth=0.8)
-        ax_cmp.set_xticks(_x + _w)
+        ax_cmp.set_xticks(_x + _w * (len(_cdf) - 1) / 2)
         ax_cmp.set_xticklabels(_metrics_names, fontsize=10)
         ax_cmp.set_ylabel("Score", fontsize=10)
         ax_cmp.set_ylim(0, 1.18)
@@ -1034,26 +1097,19 @@ def render_supervised():
     section("🤖", "03", "Single Model — Detailed Analysis")
     col_m1, _ = st.columns([1, 2])
     with col_m1:
-        model_type = st.selectbox("Model", ["Logistic Regression", "Decision Tree", "Random Forest"])
+        model_type = st.selectbox("Model", CLASSIFIERS)
 
     if st.button("Train & Evaluate"):
         _X_tr = st.session_state.X_train
         _X_te = st.session_state.X_test
         _y_tr = st.session_state.y_train
         _y_te = st.session_state.y_test
-        _lr_solver = "liblinear" if _y_tr.nunique() <= 2 else "lbfgs"
-        _clf_map = {
-            "Logistic Regression": LogisticRegression(solver=_lr_solver, max_iter=500),
-            "Decision Tree":       DecisionTreeClassifier(random_state=42),
-            "Random Forest":       RandomForestClassifier(random_state=42),
-        }
-        _clf = _clf_map[model_type]
         with st.spinner(f"Training {model_type}…"):
-            _clf.fit(_X_tr, _y_tr)
-            _yp = _clf.predict(_X_te)
+            _yp, _clf, _extras = train_classifier(model_type, _X_tr, _y_tr, _X_te, _y_te)
 
         _avg = "weighted"
         st.session_state.single_model_results = {
+            **_extras,
             "model_type":      model_type,
             "y_pred":          _yp.tolist(),
             "y_test":          _y_te.tolist(),
@@ -1078,6 +1134,9 @@ def render_supervised():
         e2.metric("Precision", f"{_res['precision']:.2%}")
         e3.metric("Recall",    f"{_res['recall']:.2%}")
         e4.metric("F1-Score",  f"{_res['f1']:.2%}")
+
+        if "knn_sweep" in _res:
+            render_knn_sweep(_res["knn_sweep"], _res["best_k"])
 
         st.divider()
         section("🔲", "05", "Confusion Matrix")
@@ -1157,7 +1216,7 @@ with st.sidebar:
   DIANA · DBSCAN · DENCLUE
 - **Classification**
   Logistic Reg. · Decision Tree
-  Random Forest
+  Random Forest · k&#8209;NN
 """)
     st.divider()
     st.caption("USTHB · Fouille de Données · 2025-2026")

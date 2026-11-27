@@ -39,6 +39,36 @@ def test_classification_pipeline_on_iris(iris_df):
     assert acc > 80
 
 
+# ── k-NN (TP1) ────────────────────────────────────────────────────────────────
+
+
+def _split_iris(iris_df):
+    at = start_app(iris_df)
+    selectbox(at, "Target column").select("species").run()
+    button(at, "Split Dataset").click().run()
+    return at
+
+
+def test_knn_single_model_sweeps_k_and_reports_best(iris_df):
+    at = _split_iris(iris_df)
+    selectbox(at, "Model").select("k-NN").run()
+    button(at, "Train & Evaluate").click().run()
+    assert_no_exception(at)
+    m = metrics(at)
+    assert 1 <= int(m["Best k"]) <= 10
+    assert float(m["Accuracy"].rstrip("%")) > 80
+    sweep = at.session_state["single_model_results"]["knn_sweep"]
+    assert [row["k"] for row in sweep] == list(range(1, 11))
+
+
+def test_knn_included_in_model_comparison(iris_df):
+    at = _split_iris(iris_df)
+    button(at, "Compare All Models").click().run()
+    assert_no_exception(at)
+    models = at.session_state["comparison_df"]["Model"]
+    assert any(m.startswith("k-NN (k=") for m in models)  # label shows the chosen k
+
+
 # ── Bug: missing values in the target crashed Split Dataset ───────────────────
 
 

@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 import streamlit as st
+from pandas.api.types import is_bool_dtype, is_numeric_dtype
 from scipy.cluster.hierarchy import dendrogram
 from scipy.cluster.hierarchy import linkage as scipy_linkage
 from sklearn.cluster import DBSCAN, AgglomerativeClustering, KMeans
@@ -15,7 +16,6 @@ from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
     f1_score,
-    pairwise_distances,
     precision_score,
     recall_score,
     silhouette_score,
@@ -24,6 +24,8 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils.multiclass import type_of_target
+
+from clustering import denclue_clustering, diana_clustering, find_elbow_k
 
 warnings.filterwarnings("ignore")
 
@@ -54,8 +56,10 @@ plt.rcParams.update({
     "text.color": "#374151",
     "font.family": "sans-serif",
 })
-PALETTE = ["#9B1C1C", "#DC2626", "#F97316", "#D97706", "#059669", "#0284C7",
-           "#7C3AED", "#DB2777", "#65A30D", "#0891B2"]
+# Categorical palette: brand red first, then hues far apart so adjacent clusters /
+# models stay distinguishable (two reds side by side looked like one cluster).
+PALETTE = ["#9B1C1C", "#0284C7", "#D97706", "#059669", "#7C3AED", "#DB2777",
+           "#0891B2", "#65A30D", "#F97316", "#DC2626"]
 
 # ── CSS ───────────────────────────────────────────────────────────────────────
 st.markdown("""
@@ -231,91 +235,25 @@ def section(icon: str, badge: str, title: str):
     )
 
 
+# A numeric target with more distinct values than this is treated as continuous.
+MAX_CLASSES = 20
+
+
+def bin_label_names(n: int) -> list[str]:
+    """Ordered text labels for n discretised classes, lowest first."""
+    names = {
+        2: ["Low", "High"],
+        3: ["Low", "Medium", "High"],
+        4: ["Low", "Medium", "High", "Very High"],
+        5: ["Very Low", "Low", "Medium", "High", "Very High"],
+    }
+    return names.get(n, [f"Level {i + 1}" for i in range(n)])
+
+
 def make_chart_fig(nrows=1, ncols=1, **kw):
     fig, ax = plt.subplots(nrows, ncols, **kw)
     fig.patch.set_facecolor("white")
     return fig, ax
-
-
-# ── Custom Clustering Algorithms ──────────────────────────────────────────────
-
-def diana_clustering(X: np.ndarray, n_clusters: int) -> np.ndarray:
-    """Divisive Analysis (DIANA) hierarchical clustering."""
-    n = len(X)
-    clusters: list[list[int]] = [list(range(n))]
-
-    while len(clusters) < n_clusters:
-        best_idx, best_diam = -1, -1.0
-        for ci, cluster in enumerate(clusters):
-            if len(cluster) < 2:
-                continue
-            sub = X[cluster]
-            diam = pairwise_distances(sub).max()
-            if diam > best_diam:
-                best_diam, best_idx = diam, ci
-        if best_idx == -1:
-            break
-
-        cluster = clusters[best_idx]
-        sub = X[cluster]
-        km = KMeans(n_clusters=2, random_state=42, n_init="auto").fit(sub)
-        c0 = [cluster[i] for i, l in enumerate(km.labels_) if l == 0]
-        c1 = [cluster[i] for i, l in enumerate(km.labels_) if l == 1]
-        clusters.pop(best_idx)
-        if c0:
-            clusters.append(c0)
-        if c1:
-            clusters.append(c1)
-
-    labels = np.zeros(n, dtype=int)
-    for i, cluster in enumerate(clusters):
-        for idx in cluster:
-            labels[idx] = i
-    return labels
-
-
-def denclue_clustering(
-    X: np.ndarray, sigma: float = 1.0, tol: float = 1e-4, max_iter: int = 60
-) -> np.ndarray:
-    """
-    Simplified DENCLUE via Gaussian kernel density gradient ascent.
-    Each point climbs to its density attractor; nearby attractors are merged.
-    """
-    X = X.astype(float)
-    n = len(X)
-    attractors: list[np.ndarray] = []
-    attractor_ids: list[int] = []
-
-    for i in range(n):
-        x = X[i].copy()
-        for _ in range(max_iter):
-            diffs = X - x
-            sq = np.sum(diffs ** 2, axis=1)
-            w = np.exp(-sq / (2 * sigma ** 2))
-            w_sum = w.sum()
-            if w_sum == 0:
-                break
-            x_new = (w[:, None] * X).sum(axis=0) / w_sum
-            if np.linalg.norm(x_new - x) < tol:
-                x = x_new
-                break
-            x = x_new
-
-        found = -1
-        for j, attr in enumerate(attractors):
-            if np.linalg.norm(x - attr) < sigma * 0.6:
-                found = j
-                break
-        if found == -1:
-            attractors.append(x)
-            attractor_ids.append(len(attractors) - 1)
-        else:
-            attractor_ids.append(found)
-
-    labels = np.array(attractor_ids)
-    unique = np.unique(labels)
-    remap = {old: new for new, old in enumerate(unique)}
-    return np.array([remap[l] for l in labels])
 
 
 def plot_clusters(components: np.ndarray, labels: np.ndarray, title: str):
@@ -347,43 +285,32 @@ for key in (
     # clustering
     "elbow_distortions", "elbow_max_k",
     "dendro_Z", "dendro_title",
+    "elbow_suggested_k", "elbow_X_hash",
     "clust_labels", "clust_comp2d", "clust_algo",
     "compare_results", "compare_comp2d", "compare_X_hash",
     # supervised
+    "X_train", "X_test", "y_train", "y_test",
     "comparison_df", "single_model_results",
 ):
     if key not in st.session_state:
         st.session_state[key] = None
 
-# ── Sidebar ───────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("## ⬡ DataMine Studio")
-    st.markdown("A reusable data analysis workbench for preprocessing, clustering, and classification.")
-    st.divider()
+# Results computed FROM the data. They become invalid whenever the data changes.
+DERIVED_KEYS = (
+    "elbow_distortions", "elbow_max_k", "elbow_suggested_k", "elbow_X_hash",
+    "dendro_Z", "dendro_title",
+    "clust_labels", "clust_comp2d", "clust_algo",
+    "compare_results", "compare_comp2d", "compare_X_hash",
+    "X_train", "X_test", "y_train", "y_test",
+    "comparison_df", "single_model_results",
+)
 
-    if st.session_state.processed_df is not None:
-        df_info = st.session_state.processed_df
-        st.markdown("### Dataset")
-        c1, c2 = st.columns(2)
-        c1.metric("Rows", f"{len(df_info):,}")
-        c2.metric("Cols", len(df_info.columns))
-        num_count = len(df_info.select_dtypes(include=np.number).columns)
-        missing = int(df_info.isnull().sum().sum())
-        c1.metric("Numeric", num_count)
-        c2.metric("Missing", missing)
-        st.divider()
 
-    st.markdown("### Algorithms available")
-    st.markdown("""
-- **Clustering**
-  K-Means · K-Medoids · AGNES
-  DIANA · DBSCAN · DENCLUE
-- **Classification**
-  Logistic Reg. · Decision Tree
-  Random Forest
-""")
-    st.divider()
-    st.caption("USTHB · Fouille de Données · 2025-2026")
+def set_processed_df(new_df: pd.DataFrame):
+    """Replace the working dataset and discard every result computed on the old one."""
+    st.session_state.processed_df = new_df
+    for k in DERIVED_KEYS:
+        st.session_state[k] = None
 
 # ── App Title ─────────────────────────────────────────────────────────────────
 st.markdown(
@@ -400,7 +327,7 @@ tab1, tab2, tab3 = st.tabs(["⚙️  Preprocessing", "🔵  Clustering", "🎯  
 # ═══════════════════════════════════════════════════════════════════
 # VOLET 1 — PREPROCESSING
 # ═══════════════════════════════════════════════════════════════════
-with tab1:
+def render_preprocessing():
 
     # ── Import ──
     section("📂", "01", "Data Import")
@@ -413,17 +340,14 @@ with tab1:
             if _file_id != st.session_state._last_file_id:
                 st.session_state._last_file_id = _file_id
                 st.session_state.df = pd.read_csv(uploaded_file)
-                st.session_state.processed_df = st.session_state.df.copy()
-                for _k in ("prep_show_stats", "prep_show_dtypes", "prep_viz",
-                           "elbow_distortions", "elbow_max_k", "dendro_Z", "dendro_title",
-                           "clust_labels", "clust_comp2d", "clust_algo",
-                           "comparison_df", "single_model_results"):
+                set_processed_df(st.session_state.df.copy())
+                for _k in ("prep_show_stats", "prep_show_dtypes", "prep_viz"):
                     st.session_state[_k] = None
                 st.success(f"Loaded **{uploaded_file.name}** — {len(st.session_state.df):,} rows × {len(st.session_state.df.columns)} columns")
 
     if st.session_state.df is None:
         st.info("Upload a CSV file to get started.")
-        st.stop()
+        return
 
     df = st.session_state.processed_df
 
@@ -461,7 +385,7 @@ with tab1:
     col_c1, col_c2 = st.columns([1, 2])
     with col_c1:
         if st.button("Drop rows with NaN"):
-            st.session_state.processed_df = df.dropna()
+            set_processed_df(df.dropna())
             st.success("Rows with missing values removed.")
             st.rerun()
     with col_c2:
@@ -469,7 +393,7 @@ with tab1:
         if st.button("Fill Missing Values"):
             df_filled = df.copy()
             for col in df_filled.columns:
-                if df_filled[col].dtype in [np.float64, np.int64]:
+                if is_numeric_dtype(df_filled[col]) and not is_bool_dtype(df_filled[col]):
                     if fill_strategy == "Mean":
                         df_filled[col] = df_filled[col].fillna(df_filled[col].mean())
                     elif fill_strategy == "Median":
@@ -482,7 +406,7 @@ with tab1:
                     mv = df_filled[col].mode(dropna=True)
                     if not mv.empty:
                         df_filled[col] = df_filled[col].fillna(mv[0])
-            st.session_state.processed_df = df_filled
+            set_processed_df(df_filled)
             st.success(f"Missing values filled using **{fill_strategy}**.")
             st.rerun()
 
@@ -506,7 +430,7 @@ with tab1:
                 scaler = MinMaxScaler() if norm_strategy == "Min-Max Scaling" else StandardScaler()
                 df_norm = df.copy()
                 df_norm[selected_cols] = scaler.fit_transform(df[selected_cols])
-                st.session_state.processed_df = df_norm
+                set_processed_df(df_norm)
                 st.success(f"**{norm_strategy}** applied to {len(selected_cols)} column(s).")
                 st.rerun()
 
@@ -576,38 +500,101 @@ with tab1:
 # ═══════════════════════════════════════════════════════════════════
 # VOLET 2 — CLUSTERING
 # ═══════════════════════════════════════════════════════════════════
-with tab2:
+def render_clustering():
     if st.session_state.processed_df is None:
         st.info("Load and preprocess data in the **Preprocessing** tab first.")
-        st.stop()
+        return
 
     df = st.session_state.processed_df
     num_df_raw = df.select_dtypes(include=[np.number]).dropna()
 
     if num_df_raw.empty or len(num_df_raw) < 4:
         st.warning("Need at least 4 numeric rows for clustering.")
-        st.stop()
+        return
 
     X_clust = num_df_raw.to_numpy(dtype=float)
     max_k = min(10, len(X_clust) - 1)
+    ALGOS = ["K-Means", "K-Medoids", "AGNES", "DIANA", "DBSCAN", "DENCLUE"]
+
+    # ── Elbow Curve (FIRST — suggests best k) ──
+    section("📈", "01", "Elbow Curve & Suggested k")
+
+    _x_hash = (X_clust.shape, float(X_clust.sum()))
+    _need_recompute = (
+        st.session_state.elbow_distortions is None
+        or st.session_state.elbow_X_hash != _x_hash
+    )
+
+    col_eb1, col_eb2 = st.columns([1, 3])
+    with col_eb1:
+        _btn_elbow = st.button("Recompute elbow", help="Recompute inertia for k = 1…K")
+
+    if _need_recompute or _btn_elbow:
+        with st.spinner("Computing elbow curve…"):
+            distortions = []
+            for _k in range(1, max_k + 1):
+                _km = KMeans(n_clusters=_k, random_state=42, n_init="auto").fit(X_clust)
+                distortions.append(_km.inertia_)
+            st.session_state.elbow_distortions = distortions
+            st.session_state.elbow_max_k = max_k
+            st.session_state.elbow_X_hash = _x_hash
+            st.session_state.elbow_suggested_k = find_elbow_k(distortions)
+
+    _Ks = list(range(1, st.session_state.elbow_max_k + 1))
+    _dist = st.session_state.elbow_distortions
+    _best_k = int(st.session_state.elbow_suggested_k)
+
+    cm_eb1, cm_eb2, cm_eb3 = st.columns(3)
+    cm_eb1.metric("Suggested k", _best_k)
+    cm_eb2.metric(f"Inertia at k={_best_k}", f"{_dist[_best_k - 1]:,.2f}")
+    cm_eb3.metric("k range tested", f"1 – {st.session_state.elbow_max_k}")
+
+    fig_el, ax_el = make_chart_fig(figsize=(8, 3.8))
+    ax_el.plot(_Ks, _dist, "o-", color=PALETTE[0], linewidth=2.5,
+               markersize=7, markerfacecolor=PALETTE[1])
+    ax_el.fill_between(_Ks, _dist, alpha=0.08, color=PALETTE[0])
+    ax_el.axvline(_best_k, color=PALETTE[2], linestyle="--", linewidth=2,
+                  label=f"Suggested k = {_best_k}")
+    ax_el.scatter([_best_k], [_dist[_best_k - 1]], s=180, facecolor="none",
+                  edgecolor=PALETTE[2], linewidth=2.5, zorder=5)
+    ax_el.set_xlabel("k", fontsize=11)
+    ax_el.set_ylabel("Inertia", fontsize=11)
+    ax_el.set_title("Elbow Method — Optimal k", fontsize=13, fontweight="bold")
+    ax_el.legend(loc="upper right", fontsize=10, framealpha=0.85)
+    ax_el.grid(True, linestyle="--", alpha=0.4)
+    fig_el.tight_layout()
+    st.pyplot(fig_el)
+
+    with st.expander("Inertia values per k", expanded=False):
+        _inertia_df = pd.DataFrame({
+            "k": _Ks,
+            "Inertia": [f"{v:,.4f}" for v in _dist],
+            "Δ Inertia": ["—"] + [f"{_dist[i] - _dist[i-1]:,.4f}" for i in range(1, len(_dist))],
+        })
+        st.dataframe(_inertia_df, hide_index=True, width="stretch")
+
+    st.divider()
 
     # ── Algorithm Selection ──
-    section("⚙️", "01", "Configuration")
+    section("⚙️", "02", "Configuration")
 
-    ALGOS = ["K-Means", "K-Medoids", "AGNES", "DIANA", "DBSCAN", "DENCLUE"]
     col_a1, col_a2 = st.columns([1, 2])
     with col_a1:
         algo = st.selectbox("Algorithm", ALGOS)
 
+    _default_k = min(_best_k, max_k)
+
     # Per-algorithm parameters
     with col_a2:
         if algo in ("K-Means", "K-Medoids", "DIANA"):
-            k_value = st.slider("Number of clusters k", 2, max(2, max_k), min(3, max_k))
+            k_value = st.slider("Number of clusters k", 2, max(2, max_k), _default_k,
+                                help=f"Default = {_best_k} (from elbow curve)")
 
         elif algo == "AGNES":
             col_ag1, col_ag2 = st.columns(2)
             with col_ag1:
-                k_value = st.slider("Number of clusters k", 2, max(2, max_k), min(3, max_k))
+                k_value = st.slider("Number of clusters k", 2, max(2, max_k), _default_k,
+                                    help=f"Default = {_best_k} (from elbow curve)")
             with col_ag2:
                 agnes_linkage = st.selectbox("Linkage", ["ward", "complete", "average", "single"])
 
@@ -628,33 +615,6 @@ with tab2:
 
     st.divider()
 
-    # ── Elbow Curve (k-based methods) ──
-    # Results are saved to session_state so they survive subsequent button clicks.
-    if algo in ("K-Means", "K-Medoids", "AGNES", "DIANA"):
-        if st.button("Show Elbow Curve"):
-            with st.spinner("Computing elbow curve…"):
-                distortions = []
-                for _k in range(1, max_k + 1):
-                    _km = KMeans(n_clusters=_k, random_state=42, n_init="auto").fit(X_clust)
-                    distortions.append(_km.inertia_)
-                st.session_state.elbow_distortions = distortions
-                st.session_state.elbow_max_k = max_k
-
-    if st.session_state.elbow_distortions is not None:
-        section("📈", "02", "Elbow Curve")
-        _Ks = list(range(1, st.session_state.elbow_max_k + 1))
-        _dist = st.session_state.elbow_distortions
-        fig_el, ax_el = make_chart_fig(figsize=(7, 3.5))
-        ax_el.plot(_Ks, _dist, "o-", color=PALETTE[0], linewidth=2.5,
-                   markersize=7, markerfacecolor=PALETTE[1])
-        ax_el.fill_between(_Ks, _dist, alpha=0.08, color=PALETTE[0])
-        ax_el.set_xlabel("k", fontsize=11)
-        ax_el.set_ylabel("Inertia", fontsize=11)
-        ax_el.set_title("Elbow Method — Optimal k", fontsize=13, fontweight="bold")
-        ax_el.grid(True, linestyle="--", alpha=0.4)
-        fig_el.tight_layout()
-        st.pyplot(fig_el)
-
     # ── Dendrogram (hierarchical methods) ──
     if algo in ("AGNES", "DIANA"):
         if st.button("Show Dendrogram"):
@@ -666,7 +626,7 @@ with tab2:
                 st.session_state.dendro_title = f"Dendrogram ({algo}, linkage={_lm})"
 
     if st.session_state.dendro_Z is not None:
-        section("🌳", "02b", "Dendrogram")
+        section("🌳", "03", "Dendrogram")
         _Z = st.session_state.dendro_Z
         fig_dg, ax_dg = make_chart_fig(figsize=(10, 4))
         dendrogram(_Z, ax=ax_dg, truncate_mode="lastp", p=20,
@@ -682,7 +642,7 @@ with tab2:
     st.divider()
 
     # ── Run Clustering ──
-    section("▶️", "03", "Run & Evaluate")
+    section("▶️", "04", "Run & Evaluate")
 
     if st.button("Run Clustering"):
         with st.spinner(f"Running {algo}…"):
@@ -692,7 +652,7 @@ with tab2:
                 elif algo == "K-Medoids":
                     if KMedoids is None:
                         st.error("Install `scikit-learn-extra` to use K-Medoids.")
-                        st.stop()
+                        return
                     labels = KMedoids(n_clusters=k_value, random_state=42).fit_predict(X_clust)
                 elif algo == "AGNES":
                     labels = AgglomerativeClustering(n_clusters=k_value, linkage=agnes_linkage).fit_predict(X_clust)
@@ -704,7 +664,7 @@ with tab2:
                     labels = denclue_clustering(X_clust, sigma=sigma_val, tol=tol_val)
             except Exception as exc:
                 st.error(f"Clustering failed: {exc}")
-                st.stop()
+                return
 
         _n_comp = min(2, min(X_clust.shape))
         if _n_comp < 2:
@@ -738,11 +698,11 @@ with tab2:
             cm3.metric("Silhouette Score", "N/A")
 
         st.divider()
-        section("🗺️", "04", f"Cluster Visualisation — {s_algo} (PCA)")
+        section("🗺️", "05", f"Cluster Visualisation — {s_algo} (PCA)")
         st.pyplot(plot_clusters(comp2d, labels, f"{s_algo} — Cluster Projection (PCA)"))
 
         st.divider()
-        section("📦", "05", "Cluster Composition")
+        section("📦", "06", "Cluster Composition")
         size_data = (pd.Series(labels).value_counts().sort_index()
                      .rename_axis("Cluster").reset_index(name="Size"))
         size_data["Cluster"] = size_data["Cluster"].apply(
@@ -764,7 +724,7 @@ with tab2:
 
     # ── Compare All Algorithms (3x2 grid) ──
     st.divider()
-    section("🧩", "06", "Compare All Algorithms")
+    section("🧩", "07", "Compare All Algorithms")
 
     _cmp_k_default = locals().get("k_value", min(3, max_k))
     _cmp_link_default = locals().get("agnes_linkage", "ward")
@@ -835,7 +795,8 @@ with tab2:
                 ax_g.text(0.5, 0.5, f"{_name}\n(unavailable)",
                           ha="center", va="center", transform=ax_g.transAxes,
                           fontsize=12, color="#9CA3AF", fontweight="bold")
-                ax_g.set_xticks([]); ax_g.set_yticks([])
+                ax_g.set_xticks([])
+                ax_g.set_yticks([])
                 for spine in ax_g.spines.values():
                     spine.set_color("#E5E7EB")
                 continue
@@ -872,10 +833,10 @@ with tab2:
 # ═══════════════════════════════════════════════════════════════════
 # VOLET 3 — SUPERVISED LEARNING
 # ═══════════════════════════════════════════════════════════════════
-with tab3:
+def render_supervised():
     if st.session_state.processed_df is None:
         st.info("Load and preprocess data in the **Preprocessing** tab first.")
-        st.stop()
+        return
 
     df = st.session_state.processed_df
 
@@ -887,10 +848,19 @@ with tab3:
     with col_p2:
         test_size = st.slider("Test set %", 10, 50, 20) / 100
 
-    # Detect target type immediately so the UI can react before the button is clicked
-    _y_raw       = df[target_col].dropna()
-    _ttype       = type_of_target(_y_raw)
-    _is_cont     = _ttype in ("continuous", "continuous-multioutput")
+    # Detect target type immediately so the UI can react before the button is clicked.
+    # A numeric column with many distinct values is treated as continuous even when
+    # every value is a whole number (e.g. 151.0, 75.0): type_of_target would call
+    # that "multiclass" and we would train on hundreds of one-row classes.
+    _y_raw = df[target_col].dropna()
+    if _y_raw.empty:
+        st.error(f"**'{target_col}'** has no values. Choose another target column.")
+        return
+    _is_num  = is_numeric_dtype(_y_raw) and not is_bool_dtype(_y_raw)
+    _is_cont = _is_num and (
+        type_of_target(_y_raw) in ("continuous", "continuous-multioutput")
+        or _y_raw.nunique() > MAX_CLASSES
+    )
 
     # Quick target summary
     _ti1, _ti2, _ti3 = st.columns(3)
@@ -915,8 +885,21 @@ with tab3:
             _bin_cfg = {"n": _n_bins, "method": _bin_method, "labels": _label_style}
 
     if st.button("Split Dataset"):
-        _X = pd.get_dummies(df.drop(columns=[target_col]))
-        _y = df[target_col].copy()
+        # Rows without a label cannot be used for supervised learning.
+        _data = df.dropna(subset=[target_col])
+        _n_dropped = len(df) - len(_data)
+        _X = pd.get_dummies(_data.drop(columns=[target_col]))
+        _y = _data[target_col].copy()
+
+        _n_feat_nan = int(_X.isnull().sum().sum())
+        if _n_feat_nan:
+            st.error(
+                f"Feature columns contain **{_n_feat_nan}** missing values. "
+                "Handle them in **Preprocessing → Cleaning** before splitting."
+            )
+            return
+        if _n_dropped:
+            st.info(f"Ignored **{_n_dropped}** row(s) with a missing target value.")
 
         # Apply binning when needed
         if _bin_cfg is not None:
@@ -928,17 +911,15 @@ with tab3:
                     _y = pd.cut(_y, bins=_nb, labels=False)
             except Exception as _e:
                 st.error(f"Binning failed: {_e}. Try fewer classes or a different strategy.")
-                st.stop()
+                return
 
             _actual = int(_y.nunique())
             if _actual < 2:
                 st.error("Binning produced fewer than 2 classes. Try fewer bins.")
-                st.stop()
+                return
 
             if "Text" in _bin_cfg["labels"]:
-                _pool = ["Very Low", "Low", "Medium", "High", "Very High",
-                         "Level 6", "Level 7", "Level 8", "Level 9", "Level 10"]
-                _y = _y.map({i: _pool[i] for i in range(_actual)})
+                _y = _y.map(dict(enumerate(bin_label_names(_actual))))
 
             _y = _y.astype(str)
             st.info(
@@ -948,9 +929,9 @@ with tab3:
 
         if _y.nunique(dropna=True) < 2:
             st.error("Target column must have at least 2 distinct classes.")
-            st.stop()
+            return
 
-        _use_strat = _y.value_counts(dropna=False).min() >= 2
+        _use_strat = _y.value_counts().min() >= 2
         _X_tr, _X_te, _y_tr, _y_te = train_test_split(
             _X, _y, test_size=test_size, random_state=42,
             stratify=_y if _use_strat else None,
@@ -964,14 +945,14 @@ with tab3:
         st.success("Dataset split successfully.")
 
     # Always show split stats if they exist
-    if "X_train" in st.session_state and st.session_state.X_train is not None:
+    if st.session_state.X_train is not None:
         c1, c2, c3 = st.columns(3)
         c1.metric("Train samples", len(st.session_state.X_train))
         c2.metric("Test samples",  len(st.session_state.X_test))
         c3.metric("Features", st.session_state.X_train.shape[1])
     else:
         st.info("Configure partitioning and click **Split Dataset** to continue.")
-        st.stop()
+        return
 
     st.divider()
 
@@ -1100,7 +1081,7 @@ with tab3:
 
         st.divider()
         section("🔲", "05", "Confusion Matrix")
-        _labels_cm = sorted(set(str(v) for v in _res["y_train"]))
+        _labels_cm = sorted({str(v) for v in _res["y_train"] + _res["y_test"] + _res["y_pred"]})
         _cm = confusion_matrix(
             [str(v) for v in _res["y_test"]],
             [str(v) for v in _res["y_pred"]],
@@ -1138,3 +1119,45 @@ with tab3:
             ax_fi.grid(axis="x", linestyle="--", alpha=0.4)
             fig_fi.tight_layout()
             st.pyplot(fig_fi)
+
+
+# ── Render tabs ───────────────────────────────────────────────────────────────
+# Each tab is a function so an early `return` in one tab never stops the others
+# from rendering (st.stop() would halt the whole script).
+with tab1:
+    render_preprocessing()
+with tab2:
+    render_clustering()
+with tab3:
+    render_supervised()
+
+# ── Sidebar ───────────────────────────────────────────────────────────────────
+# Rendered last so the dataset stats reflect an upload made during this run.
+with st.sidebar:
+    st.markdown("## ⬡ DataMine Studio")
+    st.markdown("A reusable data analysis workbench for preprocessing, clustering, and classification.")
+    st.divider()
+
+    if st.session_state.processed_df is not None:
+        df_info = st.session_state.processed_df
+        st.markdown("### Dataset")
+        c1, c2 = st.columns(2)
+        c1.metric("Rows", f"{len(df_info):,}")
+        c2.metric("Cols", len(df_info.columns))
+        num_count = len(df_info.select_dtypes(include=np.number).columns)
+        missing = int(df_info.isnull().sum().sum())
+        c1.metric("Numeric", num_count)
+        c2.metric("Missing", missing)
+        st.divider()
+
+    st.markdown("### Algorithms available")
+    st.markdown("""
+- **Clustering**
+  K-Means · K-Medoids · AGNES
+  DIANA · DBSCAN · DENCLUE
+- **Classification**
+  Logistic Reg. · Decision Tree
+  Random Forest
+""")
+    st.divider()
+    st.caption("USTHB · Fouille de Données · 2025-2026")

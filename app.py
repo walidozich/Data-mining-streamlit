@@ -21,11 +21,12 @@ from sklearn.metrics import (
     silhouette_score,
 )
 from sklearn.model_selection import train_test_split
+from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils.multiclass import type_of_target
 
-from classifiers import KNNClassifier, best_k
+from classifiers import KNNClassifier, NotApplicableError, best_k
 from clustering import denclue_clustering, diana_clustering, find_elbow_k
 
 warnings.filterwarnings("ignore")
@@ -291,7 +292,7 @@ for key in (
     "compare_results", "compare_comp2d", "compare_X_hash",
     # supervised
     "X_train", "X_test", "y_train", "y_test",
-    "comparison_df", "single_model_results",
+    "comparison_df", "comparison_skipped", "single_model_results",
 ):
     if key not in st.session_state:
         st.session_state[key] = None
@@ -303,7 +304,7 @@ DERIVED_KEYS = (
     "clust_labels", "clust_comp2d", "clust_algo",
     "compare_results", "compare_comp2d", "compare_X_hash",
     "X_train", "X_test", "y_train", "y_test",
-    "comparison_df", "single_model_results",
+    "comparison_df", "comparison_skipped", "single_model_results",
 )
 
 
@@ -324,7 +325,10 @@ st.markdown(
 )
 
 # ── Classifiers ───────────────────────────────────────────────────────────────
-CLASSIFIERS = ["Logistic Regression", "Decision Tree", "Random Forest", "k-NN"]
+CLASSIFIERS = [
+    "Logistic Regression", "Decision Tree", "Random Forest", "k-NN",
+    "Gaussian NB", "Multinomial NB",
+]
 KNN_MAX_K = 10
 
 
@@ -358,6 +362,25 @@ def train_classifier(name: str, X_tr, y_tr, X_te, y_te):
         extras = {"knn_sweep": sweep, "best_k": model.k}
         return model.predict_from_distances(dist), model, extras
 
+    if name in ("Gaussian NB", "Multinomial NB"):
+        # TP2/3: both variants trained on the same split, shown side by side.
+        X_tr_d, X_te_d = np.asarray(X_tr, dtype=float), np.asarray(X_te, dtype=float)
+        multinomial_ok = (X_tr_d >= 0).all() and (X_te_d >= 0).all()
+        if name == "Multinomial NB" and not multinomial_ok:
+            raise NotApplicableError(
+                "Multinomial NB models counts/frequencies and needs non-negative features. "
+                "Some features are negative (e.g. after Standardization): use Min-Max Scaling "
+                "in Preprocessing, or choose Gaussian NB."
+            )
+        fitted = {"Gaussian NB": GaussianNB().fit(X_tr_d, y_tr)}
+        if multinomial_ok:
+            fitted["Multinomial NB"] = MultinomialNB().fit(X_tr_d, y_tr)
+        extras = {"nb_comparison": {
+            nb_name: classification_metrics(y_te, nb.predict(X_te_d)) for nb_name, nb in fitted.items()
+        }}
+        model = fitted[name]
+        return model.predict(X_te_d), model, extras
+
     lr_solver = "liblinear" if y_tr.nunique() <= 2 else "lbfgs"
     model = {
         "Logistic Regression": lambda: LogisticRegression(solver=lr_solver, max_iter=500),
@@ -366,6 +389,30 @@ def train_classifier(name: str, X_tr, y_tr, X_te, y_te):
     }[name]()
     model.fit(X_tr, y_tr)
     return model.predict(X_te), model, extras
+
+
+def render_nb_comparison(scores: dict[str, dict]):
+    """TP2/3 §6: GaussianNB vs MultinomialNB on the same split."""
+    st.divider()
+    section("⚖️", "NB", "Gaussian vs Multinomial Naive Bayes")
+    if "Multinomial NB" not in scores:
+        st.info("Multinomial NB not shown: it needs non-negative features.")
+    nb_df = pd.DataFrame(scores).T
+    st.dataframe(nb_df.style.format("{:.4f}"), width="stretch")
+    fig, ax = make_chart_fig(figsize=(8, 3.6))
+    x = np.arange(len(nb_df.columns))
+    w = 0.8 / len(nb_df)
+    for i, (name, row) in enumerate(nb_df.iterrows()):
+        bars = ax.bar(x + i * w, row.values, w - 0.02, label=name, color=PALETTE[i], edgecolor="white")
+        ax.bar_label(bars, fmt="%.2f", fontsize=8, padding=2)
+    ax.set_xticks(x + w * (len(nb_df) - 1) / 2)
+    ax.set_xticklabels(nb_df.columns)
+    ax.set_ylim(0, 1.15)
+    ax.set_title("GaussianNB vs MultinomialNB", fontweight="bold")
+    ax.legend(fontsize=9, loc="lower right")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
 
 
 def render_knn_sweep(sweep: list[dict], k_best: int):
@@ -1041,20 +1088,27 @@ def render_supervised():
         _X_te = st.session_state.X_test
         _y_tr = st.session_state.y_train
         _y_te = st.session_state.y_test
-        _results = []
+        _results, _skipped = [], {}
         with st.spinner("Training all models…"):
             for _name in CLASSIFIERS:
-                _yp, _, _extras = train_classifier(_name, _X_tr, _y_tr, _X_te, _y_te)
+                try:
+                    _yp, _, _extras = train_classifier(_name, _X_tr, _y_tr, _X_te, _y_te)
+                except NotApplicableError as _e:
+                    _skipped[_name] = str(_e)
+                    continue
                 _label = f"k-NN (k={_extras['best_k']})" if _name == "k-NN" else _name
                 _results.append({"Model": _label, **classification_metrics(_y_te, _yp)})
         _comp_df = (pd.DataFrame(_results)
                     .sort_values("F1-Score", ascending=False)
                     .reset_index(drop=True))
         st.session_state.comparison_df = _comp_df
+        st.session_state.comparison_skipped = _skipped
 
     if st.session_state.comparison_df is not None:
         _cdf  = st.session_state.comparison_df
         _best = _cdf.iloc[0]
+        for _name, _why in (st.session_state.comparison_skipped or {}).items():
+            st.warning(f"**{_name}** skipped: {_why}")
         _medals = ["🥇", "🥈", "🥉"]
 
         st.markdown(
@@ -1104,8 +1158,13 @@ def render_supervised():
         _X_te = st.session_state.X_test
         _y_tr = st.session_state.y_train
         _y_te = st.session_state.y_test
-        with st.spinner(f"Training {model_type}…"):
-            _yp, _clf, _extras = train_classifier(model_type, _X_tr, _y_tr, _X_te, _y_te)
+        try:
+            with st.spinner(f"Training {model_type}…"):
+                _yp, _clf, _extras = train_classifier(model_type, _X_tr, _y_tr, _X_te, _y_te)
+        except NotApplicableError as _e:
+            st.session_state.single_model_results = None
+            st.error(str(_e))
+            return
 
         _avg = "weighted"
         st.session_state.single_model_results = {
@@ -1137,6 +1196,8 @@ def render_supervised():
 
         if "knn_sweep" in _res:
             render_knn_sweep(_res["knn_sweep"], _res["best_k"])
+        if "nb_comparison" in _res:
+            render_nb_comparison(_res["nb_comparison"])
 
         st.divider()
         section("🔲", "05", "Confusion Matrix")
@@ -1217,6 +1278,7 @@ with st.sidebar:
 - **Classification**
   Logistic Reg. · Decision Tree
   Random Forest · k&#8209;NN
+  Gaussian NB · Multinomial NB
 """)
     st.divider()
     st.caption("USTHB · Fouille de Données · 2025-2026")

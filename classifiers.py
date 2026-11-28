@@ -2,6 +2,11 @@
 
 import numpy as np
 
+
+class NotApplicableError(ValueError):
+    """The algorithm cannot be applied to this data (e.g. negative values for MultinomialNB)."""
+
+
 # ── k-NN (TP1) ────────────────────────────────────────────────────────────────
 
 

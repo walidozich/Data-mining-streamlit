@@ -69,6 +69,66 @@ def test_knn_included_in_model_comparison(iris_df):
     assert any(m.startswith("k-NN (k=") for m in models)  # label shows the chosen k
 
 
+# ── C4.5 (TP3) ────────────────────────────────────────────────────────────────
+
+
+def test_c45_detail_compares_pruned_and_unpruned(iris_df):
+    at = _split_iris(iris_df)
+    selectbox(at, "Model").select("C4.5").run()
+    button(at, "Train & Evaluate").click().run()
+    assert_no_exception(at)
+    res = at.session_state["single_model_results"]
+    assert float(metrics(at)["Accuracy"].rstrip("%")) > 80
+    stats = res["c45_stats"]
+    assert set(stats) == {"C4.5 unpruned", "C4.5 pruned"}
+    assert stats["C4.5 pruned"]["Leaves"] <= stats["C4.5 unpruned"]["Leaves"]
+
+
+def test_c45_uses_raw_categorical_columns_for_multiway_splits():
+    # One-hot encoding would turn "colour" into binary dummies; C4.5 (TP3) must
+    # see the original column and branch once per category.
+    df = pd.DataFrame(
+        {
+            "colour": ["red", "green", "blue"] * 20,
+            "noise": np.random.default_rng(0).normal(size=60),
+            "label": ["x", "y", "z"] * 20,
+        }
+    )
+    at = start_app(df)
+    selectbox(at, "Target column").select("label").run()
+    button(at, "Split Dataset").click().run()
+    selectbox(at, "Model").select("C4.5").run()
+    button(at, "Train & Evaluate").click().run()
+    assert_no_exception(at)
+    root = at.session_state["single_model_results"]["c45_tree"].root_
+    assert root.attribute == "colour"
+    assert set(root.children) == {"red", "green", "blue"}
+
+
+def test_c45_large_tree_shown_as_text_rules():
+    # label alternates every 0.05 on x -> ~40 pure intervals -> a tree too big to draw
+    x = np.linspace(0, 2, 400)
+    df = pd.DataFrame(
+        {"x": x, "label": np.where(np.floor(x * 20) % 2 == 0, "even", "odd")}
+    )
+    at = start_app(df)
+    selectbox(at, "Target column").select("label").run()
+    button(at, "Split Dataset").click().run()
+    selectbox(at, "Model").select("C4.5").run()
+    button(at, "Train & Evaluate").click().run()
+    assert_no_exception(at)
+    assert at.session_state["single_model_results"]["c45_tree"].n_leaves > 30
+    assert any("too many to draw" in i.value for i in at.info)
+    assert any("x <=" in c.value for c in at.code)
+
+
+def test_c45_included_in_model_comparison(iris_df):
+    at = _split_iris(iris_df)
+    button(at, "Compare All Models").click().run()
+    assert_no_exception(at)
+    assert "C4.5" in set(at.session_state["comparison_df"]["Model"])
+
+
 # ── Bug: missing values in the target crashed Split Dataset ───────────────────
 
 

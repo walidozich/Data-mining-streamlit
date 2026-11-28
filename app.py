@@ -26,7 +26,7 @@ from sklearn.preprocessing import MinMaxScaler, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils.multiclass import type_of_target
 
-from classifiers import KNNClassifier, NotApplicableError, best_k
+from classifiers import C45Classifier, KNNClassifier, NotApplicableError, best_k
 from clustering import denclue_clustering, diana_clustering, find_elbow_k
 
 warnings.filterwarnings("ignore")
@@ -291,7 +291,7 @@ for key in (
     "clust_labels", "clust_comp2d", "clust_algo",
     "compare_results", "compare_comp2d", "compare_X_hash",
     # supervised
-    "X_train", "X_test", "y_train", "y_test",
+    "X_train", "X_test", "y_train", "y_test", "X_raw",
     "comparison_df", "comparison_skipped", "single_model_results",
 ):
     if key not in st.session_state:
@@ -303,7 +303,7 @@ DERIVED_KEYS = (
     "dendro_Z", "dendro_title",
     "clust_labels", "clust_comp2d", "clust_algo",
     "compare_results", "compare_comp2d", "compare_X_hash",
-    "X_train", "X_test", "y_train", "y_test",
+    "X_train", "X_test", "y_train", "y_test", "X_raw",
     "comparison_df", "comparison_skipped", "single_model_results",
 )
 
@@ -327,7 +327,7 @@ st.markdown(
 # ── Classifiers ───────────────────────────────────────────────────────────────
 CLASSIFIERS = [
     "Logistic Regression", "Decision Tree", "Random Forest", "k-NN",
-    "Gaussian NB", "Multinomial NB",
+    "Gaussian NB", "Multinomial NB", "C4.5",
 ]
 KNN_MAX_K = 10
 
@@ -342,11 +342,12 @@ def classification_metrics(y_true, y_pred) -> dict:
     }
 
 
-def train_classifier(name: str, X_tr, y_tr, X_te, y_te):
+def train_classifier(name: str, X_tr, y_tr, X_te, y_te, X_raw=None):
     """Fit `name` on the training set and predict the test set.
 
     Returns (y_pred, fitted_model, extras); extras holds algorithm-specific
-    results shown in the detailed view (e.g. the k-NN sweep).
+    results shown in the detailed view (e.g. the k-NN sweep). `X_raw` holds the
+    features before one-hot encoding (same index), used by C4.5.
     """
     extras = {}
     if name == "k-NN":
@@ -381,6 +382,26 @@ def train_classifier(name: str, X_tr, y_tr, X_te, y_te):
         model = fitted[name]
         return model.predict(X_te_d), model, extras
 
+    if name == "C4.5":
+        # TP3: original (non one-hot) columns, pruned vs unpruned tree.
+        raw_tr = X_raw.loc[X_tr.index] if X_raw is not None else X_tr
+        raw_te = X_raw.loc[X_te.index] if X_raw is not None else X_te
+        trees = {
+            "C4.5 unpruned": C45Classifier(prune=False).fit(raw_tr, y_tr),
+            "C4.5 pruned":   C45Classifier(prune=True).fit(raw_tr, y_tr),
+        }
+        stats = {
+            label: {
+                "Leaves": tree.n_leaves,
+                "Depth": tree.depth,
+                "Train accuracy": accuracy_score(y_tr, tree.predict(raw_tr)),
+                "Test accuracy": accuracy_score(y_te, tree.predict(raw_te)),
+            }
+            for label, tree in trees.items()
+        }
+        model = trees["C4.5 pruned"]
+        return model.predict(raw_te), model, {"c45_stats": stats, "c45_tree": model}
+
     lr_solver = "liblinear" if y_tr.nunique() <= 2 else "lbfgs"
     model = {
         "Logistic Regression": lambda: LogisticRegression(solver=lr_solver, max_iter=500),
@@ -389,6 +410,68 @@ def train_classifier(name: str, X_tr, y_tr, X_te, y_te):
     }[name]()
     model.fit(X_tr, y_tr)
     return model.predict(X_te), model, extras
+
+
+C45_MAX_DRAWN_LEAVES = 30
+
+
+def draw_c45_tree(tree: C45Classifier):
+    """TP3 drawing: internal nodes show the attribute, leaves the class, with class counts."""
+    n_leaves, height = tree.n_leaves, max(tree.depth, 1)
+    fig, ax = make_chart_fig(figsize=(max(8, n_leaves * 1.3), max(4, height * 1.6)))
+    rank = iter(range(n_leaves))
+    colours = {c: PALETTE[i % len(PALETTE)] for i, c in enumerate(tree.classes_)}
+
+    def place(node, level):
+        y = 1 - level / height
+        if node.is_leaf:
+            x = (next(rank) + 0.5) / n_leaves
+        else:
+            kids = [(key, place(child, level + 1)) for key, child in node.children.items()]
+            x = float(np.mean([pos[0] for _, pos in kids]))
+            for key, (xc, yc) in kids:
+                ax.plot([x, xc], [y, yc], color="#94A3B8", lw=1, zorder=1)
+                edge = f"{key} {node.threshold:.3g}" if node.threshold is not None else str(key)
+                ax.text((x + xc) / 2, (y + yc) / 2, edge, fontsize=8, ha="center",
+                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none"))
+        counts = "/".join(str(int(v)) for v in node.counts)
+        text = f"{node.label}\n[{counts}]" if node.is_leaf else f"{node.attribute}\n[{counts}]"
+        ax.text(x, y, text, ha="center", va="center", fontsize=9, zorder=2,
+                color="white" if node.is_leaf else "#1E293B",
+                bbox=dict(boxstyle="round", fc=colours[node.label] if node.is_leaf else "#F1F5F9",
+                          ec="#475569"))
+        return x, y
+
+    place(tree.root_, 0)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(-0.12, 1.12)
+    ax.axis("off")
+    ax.set_title(f"C4.5 pruned tree  [{' / '.join(map(str, tree.classes_))}]", fontweight="bold")
+    fig.tight_layout()
+    return fig
+
+
+def render_c45(stats: dict[str, dict], tree: C45Classifier):
+    """TP3 §2: pruned vs unpruned C4.5 and the pruned tree."""
+    st.divider()
+    section("🌲", "C4.5", "Gain Ratio Tree with Pessimistic Pruning")
+    st.caption(
+        "Gain ratio (among splits with at least average gain), binary thresholds on numeric "
+        "attributes, one branch per category, pessimistic pruning with confidence factor 0.25."
+    )
+    st.dataframe(
+        pd.DataFrame(stats).T.style.format(
+            {"Leaves": "{:.0f}", "Depth": "{:.0f}", "Train accuracy": "{:.3f}", "Test accuracy": "{:.3f}"}
+        ),
+        width="stretch",
+    )
+    if tree.n_leaves <= C45_MAX_DRAWN_LEAVES:
+        st.pyplot(draw_c45_tree(tree))
+    else:
+        st.info(f"The pruned tree has {tree.n_leaves} leaves: too many to draw legibly, "
+                "see the text view below.")
+    with st.expander("Tree as text rules", expanded=tree.n_leaves > C45_MAX_DRAWN_LEAVES):
+        st.code(tree.to_text(), language=None)
 
 
 def render_nb_comparison(scores: dict[str, dict]):
@@ -1061,6 +1144,8 @@ def render_supervised():
         )
         st.session_state.X_train = _X_tr
         st.session_state.X_test  = _X_te
+        # Features before one-hot encoding: C4.5 branches once per category.
+        st.session_state.X_raw   = _data.drop(columns=[target_col])
         st.session_state.y_train = _y_tr
         st.session_state.y_test  = _y_te
         st.session_state.comparison_df = None
@@ -1092,7 +1177,7 @@ def render_supervised():
         with st.spinner("Training all models…"):
             for _name in CLASSIFIERS:
                 try:
-                    _yp, _, _extras = train_classifier(_name, _X_tr, _y_tr, _X_te, _y_te)
+                    _yp, _, _extras = train_classifier(_name, _X_tr, _y_tr, _X_te, _y_te, st.session_state.X_raw)
                 except NotApplicableError as _e:
                     _skipped[_name] = str(_e)
                     continue
@@ -1160,7 +1245,7 @@ def render_supervised():
         _y_te = st.session_state.y_test
         try:
             with st.spinner(f"Training {model_type}…"):
-                _yp, _clf, _extras = train_classifier(model_type, _X_tr, _y_tr, _X_te, _y_te)
+                _yp, _clf, _extras = train_classifier(model_type, _X_tr, _y_tr, _X_te, _y_te, st.session_state.X_raw)
         except NotApplicableError as _e:
             st.session_state.single_model_results = None
             st.error(str(_e))
@@ -1198,6 +1283,8 @@ def render_supervised():
             render_knn_sweep(_res["knn_sweep"], _res["best_k"])
         if "nb_comparison" in _res:
             render_nb_comparison(_res["nb_comparison"])
+        if "c45_stats" in _res:
+            render_c45(_res["c45_stats"], _res["c45_tree"])
 
         st.divider()
         section("🔲", "05", "Confusion Matrix")
@@ -1279,6 +1366,7 @@ with st.sidebar:
   Logistic Reg. · Decision Tree
   Random Forest · k&#8209;NN
   Gaussian NB · Multinomial NB
+  C4.5
 """)
     st.divider()
     st.caption("USTHB · Fouille de Données · 2025-2026")

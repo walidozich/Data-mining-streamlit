@@ -26,7 +26,9 @@ from sklearn.preprocessing import MinMaxScaler, StandardScaler
 from sklearn.tree import DecisionTreeClassifier, export_text, plot_tree
 from sklearn.utils.multiclass import type_of_target
 
-from classifiers import C45Classifier, KNNClassifier, NotApplicableError, best_k, fit_cart_ccp
+from classifiers import (
+    C45Classifier, KNNClassifier, NotApplicableError, best_k, fit_cart_ccp, fit_mlp, mlp_param_study,
+)
 from clustering import denclue_clustering, diana_clustering, find_elbow_k
 
 warnings.filterwarnings("ignore")
@@ -292,7 +294,7 @@ for key in (
     "compare_results", "compare_comp2d", "compare_X_hash",
     # supervised
     "X_train", "X_test", "y_train", "y_test", "X_raw",
-    "comparison_df", "comparison_skipped", "single_model_results",
+    "comparison_df", "comparison_skipped", "single_model_results", "mlp_study",
 ):
     if key not in st.session_state:
         st.session_state[key] = None
@@ -304,7 +306,7 @@ DERIVED_KEYS = (
     "clust_labels", "clust_comp2d", "clust_algo",
     "compare_results", "compare_comp2d", "compare_X_hash",
     "X_train", "X_test", "y_train", "y_test", "X_raw",
-    "comparison_df", "comparison_skipped", "single_model_results",
+    "comparison_df", "comparison_skipped", "single_model_results", "mlp_study",
 )
 
 
@@ -327,7 +329,7 @@ st.markdown(
 # ── Classifiers ───────────────────────────────────────────────────────────────
 CLASSIFIERS = [
     "Logistic Regression", "Decision Tree (unpruned)", "Random Forest", "k-NN",
-    "Gaussian NB", "Multinomial NB", "C4.5", "CART",
+    "Gaussian NB", "Multinomial NB", "C4.5", "CART", "MLP",
 ]
 KNN_MAX_K = 10
 
@@ -418,6 +420,17 @@ def train_classifier(name: str, X_tr, y_tr, X_te, y_te, X_raw=None):
         model = cart["pruned"]
         return model.predict(X_te), model, {"cart_stats": stats, "cart_path": path, "cart_tree": model}
 
+    if name == "MLP":
+        # TP5: scaler + MLPClassifier(16, 8) in one pipeline fitted on the training set.
+        info = fit_mlp(X_tr, y_tr, random_state=42)
+        model = info.pop("model")
+        proba = model.predict_proba(X_te.iloc[:8])
+        preview = pd.DataFrame({"Actual": y_te.iloc[:8].astype(str).values,
+                                "Predicted": model.predict(X_te.iloc[:8]).astype(str)})
+        for i, cls in enumerate(model.classes_):
+            preview[f"P({cls})"] = proba[:, i].round(4)
+        return model.predict(X_te), model, {"mlp_info": info, "mlp_proba": preview}
+
     lr_solver = "liblinear" if y_tr.nunique() <= 2 else "lbfgs"
     model = {
         "Logistic Regression": lambda: LogisticRegression(solver=lr_solver, max_iter=500),
@@ -488,6 +501,60 @@ def render_c45(stats: dict[str, dict], tree: C45Classifier):
                 "see the text view below.")
     with st.expander("Tree as text rules", expanded=tree.n_leaves > C45_MAX_DRAWN_LEAVES):
         st.code(tree.to_text(), language=None)
+
+
+def render_mlp(info: dict, proba: pd.DataFrame):
+    """TP5: convergence, loss curve, probabilities, and the hyperparameter study."""
+    st.divider()
+    section("🧠", "MLP", "Neural Network (Multilayer Perceptron)")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Layers", " → ".join(map(str, info["layers"])))
+    c2.metric("Iterations", f"{info['n_iter']} / {info['max_iter']}")
+    c3.metric("Final loss", f"{info['loss']:.4f}")
+    c4.metric("Converged", "Yes" if info["converged"] else "No")
+    if not info["converged"]:
+        st.warning("The network hit the iteration limit before converging.")
+    st.caption(f"ReLU hidden layers, output activation: {info['out_activation']}. "
+               "Features standardised with training-set statistics only (pipeline).")
+    fig, ax = make_chart_fig(figsize=(8, 3.4))
+    ax.plot(info["loss_curve"], color=PALETTE[0], linewidth=2)
+    ax.set_xlabel("Iteration (epoch)")
+    ax.set_ylabel("Loss (cross-entropy)")
+    ax.set_title("MLP learning curve", fontweight="bold")
+    ax.grid(True, linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+    st.markdown("**Predicted probabilities** (first test rows)")
+    st.dataframe(proba, hide_index=True, width="stretch")
+
+    st.markdown("**Influence of the network's parameters**")
+    st.caption("One parameter varied at a time; stratified 7-fold CV on the training set, then the "
+               "test set. 18 configurations: this can take about a minute.")
+    if st.button("Run hyperparameter study"):
+        bar = st.progress(0.0, text="Starting…")
+        st.session_state.mlp_study = pd.DataFrame(mlp_param_study(
+            st.session_state.X_train, st.session_state.y_train,
+            st.session_state.X_test, st.session_state.y_test, random_state=42,
+            on_progress=lambda done, total, label: bar.progress(done / total, text=f"{done}/{total} · {label}"),
+        ))
+        bar.empty()
+    study = st.session_state.mlp_study
+    if study is not None:
+        st.dataframe(study.style.format({"CV mean": "{:.4f}", "CV std": "{:.4f}", "Test accuracy": "{:.4f}"}),
+                     hide_index=True, width="stretch")
+        fig, axes = make_chart_fig(1, 4, figsize=(16, 3.8), sharey=True)
+        for ax, (family, group) in zip(axes, study.groupby("Parameter", sort=False)):
+            ax.errorbar(group["Value"], group["CV mean"], yerr=group["CV std"], marker="o",
+                        capsize=4, color=PALETTE[0], label="CV")
+            ax.plot(group["Value"], group["Test accuracy"], marker="s", linestyle="--",
+                    color=PALETTE[1], label="Test")
+            ax.set_title(family, fontweight="bold")
+            ax.tick_params(axis="x", rotation=35)
+            ax.grid(True, linestyle="--", alpha=0.4)
+        axes[0].set_ylabel("Accuracy")
+        axes[0].legend()
+        fig.tight_layout()
+        st.pyplot(fig)
 
 
 def render_cart(stats: dict[str, dict], path: dict, tree: DecisionTreeClassifier, feat_names: list[str]):
@@ -1342,6 +1409,8 @@ def render_supervised():
             render_nb_comparison(_res["nb_comparison"])
         if "c45_stats" in _res:
             render_c45(_res["c45_stats"], _res["c45_tree"])
+        if "mlp_info" in _res:
+            render_mlp(_res["mlp_info"], _res["mlp_proba"])
         if "cart_stats" in _res:
             render_cart(_res["cart_stats"], _res["cart_path"], _res["cart_tree"], _res["feat_names"])
 
@@ -1425,7 +1494,7 @@ with st.sidebar:
   Logistic Reg. · Decision Tree (unpruned)
   Random Forest · k&#8209;NN
   Gaussian NB · Multinomial NB
-  C4.5 · CART
+  C4.5 · CART · MLP
 """)
     st.divider()
     st.caption("USTHB · Fouille de Données · 2025-2026")

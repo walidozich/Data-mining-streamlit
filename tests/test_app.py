@@ -152,6 +152,46 @@ def test_comparison_has_cart_and_relabelled_unpruned_tree(iris_df):
     assert "Decision Tree" not in models
 
 
+# ── MLP (TP5) ─────────────────────────────────────────────────────────────────
+
+
+def test_mlp_detail_shows_convergence_and_probabilities(iris_df):
+    at = _split_iris(iris_df)
+    selectbox(at, "Model").select("MLP").run()
+    button(at, "Train & Evaluate").click().run()
+    assert_no_exception(at)
+    res = at.session_state["single_model_results"]
+    assert float(metrics(at)["Accuracy"].rstrip("%")) > 80
+    assert res["mlp_info"]["n_iter"] > 0
+    proba = res["mlp_proba"]
+    assert {"Actual", "Predicted"} <= set(proba.columns)
+    p_cols = [c for c in proba.columns if c.startswith("P(")]
+    np.testing.assert_allclose(proba[p_cols].sum(axis=1), 1.0, atol=1e-3)
+
+
+def test_mlp_hyperparameter_study_runs_all_18_configurations(iris_df):
+    at = _split_iris(iris_df)
+    selectbox(at, "Model").select("MLP").run()
+    button(at, "Train & Evaluate").click().run()
+    button(at, "Run hyperparameter study").click().run(timeout=300)
+    assert_no_exception(at)
+    study = at.session_state["mlp_study"]
+    assert len(study) == 18
+    assert list(study["Parameter"].unique()) == [
+        "Architecture",
+        "Activation",
+        "Alpha",
+        "Learning rate",
+    ]
+
+
+def test_mlp_included_in_model_comparison(iris_df):
+    at = _split_iris(iris_df)
+    button(at, "Compare All Models").click().run()
+    assert_no_exception(at)
+    assert "MLP" in set(at.session_state["comparison_df"]["Model"])
+
+
 # ── Bug: missing values in the target crashed Split Dataset ───────────────────
 
 

@@ -1,9 +1,15 @@
 """Hand-written classifiers ported from the TP notebooks (no Streamlit dependency)."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 from scipy.stats import beta
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.neural_network import MLPClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
 
@@ -379,3 +385,101 @@ def fit_cart_ccp(X, y, random_state: int = 42) -> dict:
         "alpha": alpha,
         "n_folds": n_folds,
     }
+
+
+# ── MLP (TP5) ─────────────────────────────────────────────────────────────────
+
+MLP_HIDDEN = (16, 8)
+MLP_MAX_ITER = 1800
+MLP_FOLDS = 7
+MLP_EXPERIMENTS = {
+    "Architecture": [
+        ("hidden_layer_sizes", v) for v in [(4,), (16,), (16, 8), (64, 32), (32, 16, 8)]
+    ],
+    "Activation": [("activation", v) for v in ["relu", "tanh", "logistic", "identity"]],
+    "Alpha": [("alpha", v) for v in [1e-5, 1e-4, 1e-2, 1.0, 10.0]],
+    "Learning rate": [("learning_rate_init", v) for v in [1e-4, 1e-3, 1e-2, 1e-1]],
+}
+
+
+def _mlp_pipeline(random_state: int, **params):
+    settings = {
+        "hidden_layer_sizes": MLP_HIDDEN,
+        "activation": "relu",
+        "max_iter": MLP_MAX_ITER,
+    }
+    settings.update(params)
+    # The scaler is part of the pipeline, so it only ever learns from the data it is fitted on.
+    return make_pipeline(
+        StandardScaler(), MLPClassifier(random_state=random_state, **settings)
+    )
+
+
+def fit_mlp(X, y, random_state: int = 42, max_iter: int = MLP_MAX_ITER) -> dict:
+    """Fit the TP5 network and report convergence, iterations, loss and layer sizes."""
+    model = _mlp_pipeline(random_state, max_iter=max_iter)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ConvergenceWarning)
+        model.fit(X, y)
+    net = model.steps[-1][1]
+    return {
+        "model": model,
+        "converged": not any(
+            issubclass(w.category, ConvergenceWarning) for w in caught
+        ),
+        "n_iter": int(net.n_iter_),
+        "max_iter": max_iter,
+        "loss": float(net.loss_),
+        "loss_curve": list(net.loss_curve_),
+        "layers": [
+            int(net.n_features_in_),
+            *net.hidden_layer_sizes,
+            int(net.n_outputs_),
+        ],
+        "out_activation": net.out_activation_,
+    }
+
+
+def mlp_param_study(
+    X_tr,
+    y_tr,
+    X_te,
+    y_te,
+    random_state: int = 42,
+    experiments=None,
+    n_folds: int = MLP_FOLDS,
+    on_progress=None,
+):
+    """TP5: vary one parameter at a time; CV on the training set, then test accuracy.
+
+    `on_progress(done, total, label)` is called after each configuration (the full
+    study trains 18 configurations x k folds and can take about a minute).
+    """
+    experiments = experiments or MLP_EXPERIMENTS
+    y_tr, y_te = np.asarray(y_tr), np.asarray(y_te)
+    n_folds = int(min(n_folds, np.unique(y_tr, return_counts=True)[1].min()))
+    folds = StratifiedKFold(
+        n_splits=max(n_folds, 2), shuffle=True, random_state=random_state
+    )
+    rows = []
+    total = sum(len(trials) for trials in experiments.values())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        for family, trials in experiments.items():
+            for param, value in trials:
+                pipe = _mlp_pipeline(random_state, **{param: value})
+                cv = cross_val_score(pipe, X_tr, y_tr, cv=folds, scoring="accuracy")
+                pred = pipe.fit(X_tr, y_tr).predict(X_te)
+                rows.append(
+                    {
+                        "Parameter": family,
+                        "Value": str(value),
+                        "CV mean": float(cv.mean()),
+                        "CV std": float(cv.std()),
+                        "Test accuracy": float((pred == y_te).mean()),
+                        "Test errors": int((pred != y_te).sum()),
+                    }
+                )
+                if on_progress:
+                    on_progress(len(rows), total, f"{family}: {value}")
+    return rows

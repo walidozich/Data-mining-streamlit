@@ -3,6 +3,8 @@
 import numpy as np
 import pandas as pd
 from scipy.stats import beta
+from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.tree import DecisionTreeClassifier
 
 
 class NotApplicableError(ValueError):
@@ -317,3 +319,63 @@ class C45Classifier:
             return f"{self.root_.label}  {self.root_.counts.tolist()}"
         walk(self.root_, "")
         return "\n".join(lines)
+
+
+# ── CART (TP3) ────────────────────────────────────────────────────────────────
+
+CART_FOLDS = 6
+
+
+def select_ccp_alpha(alphas: np.ndarray, scores: np.ndarray) -> float:
+    """Best cross-validation score; on ties the largest alpha (simplest tree)."""
+    return float(alphas[np.flatnonzero(scores == scores.max())[-1]])
+
+
+def fit_cart_ccp(X, y, random_state: int = 42) -> dict:
+    """Gini tree pruned by cost complexity, ccp_alpha chosen by stratified CV.
+
+    Candidate alphas come from `cost_complexity_pruning_path` on the training
+    set (the last one, which prunes down to the root, is dropped). Each is scored
+    by stratified k-fold CV on the training set only.
+    """
+    y = np.asarray(y)
+    path = DecisionTreeClassifier(
+        criterion="gini", random_state=random_state
+    ).cost_complexity_pruning_path(X, y)
+    alphas = path.ccp_alphas[:-1]
+    if len(alphas) == 0:  # the full tree is already a single leaf
+        alphas = path.ccp_alphas[:1]
+    # stratified folds need at least n_folds rows of every class
+    n_folds = int(min(CART_FOLDS, np.unique(y, return_counts=True)[1].min()))
+    if n_folds < 2:
+        scores = np.zeros(len(alphas))
+    else:
+        folds = StratifiedKFold(
+            n_splits=n_folds, shuffle=True, random_state=random_state
+        )
+        scores = np.array(
+            [
+                cross_val_score(
+                    DecisionTreeClassifier(
+                        criterion="gini", ccp_alpha=a, random_state=random_state
+                    ),
+                    X,
+                    y,
+                    cv=folds,
+                ).mean()
+                for a in alphas
+            ]
+        )
+    alpha = select_ccp_alpha(alphas, scores)
+    return {
+        "unpruned": DecisionTreeClassifier(
+            criterion="gini", random_state=random_state
+        ).fit(X, y),
+        "pruned": DecisionTreeClassifier(
+            criterion="gini", ccp_alpha=alpha, random_state=random_state
+        ).fit(X, y),
+        "alphas": alphas,
+        "scores": scores,
+        "alpha": alpha,
+        "n_folds": n_folds,
+    }

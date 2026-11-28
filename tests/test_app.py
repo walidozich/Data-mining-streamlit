@@ -129,6 +129,29 @@ def test_c45_included_in_model_comparison(iris_df):
     assert "C4.5" in set(at.session_state["comparison_df"]["Model"])
 
 
+# ── CART (TP3) ────────────────────────────────────────────────────────────────
+
+
+def test_cart_detail_shows_alpha_curve_and_pruning(iris_df):
+    at = _split_iris(iris_df)
+    selectbox(at, "Model").select("CART").run()
+    button(at, "Train & Evaluate").click().run()
+    assert_no_exception(at)
+    res = at.session_state["single_model_results"]
+    assert float(metrics(at)["Accuracy"].rstrip("%")) > 80
+    assert set(res["cart_stats"]) == {"CART unpruned", "CART pruned"}
+    assert len(res["cart_path"]["alphas"]) == len(res["cart_path"]["scores"])
+
+
+def test_comparison_has_cart_and_relabelled_unpruned_tree(iris_df):
+    at = _split_iris(iris_df)
+    button(at, "Compare All Models").click().run()
+    assert_no_exception(at)
+    models = set(at.session_state["comparison_df"]["Model"])
+    assert {"CART", "Decision Tree (unpruned)"} <= models
+    assert "Decision Tree" not in models
+
+
 # ── Bug: missing values in the target crashed Split Dataset ───────────────────
 
 

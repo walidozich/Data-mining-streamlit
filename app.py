@@ -23,10 +23,10 @@ from sklearn.metrics import (
 from sklearn.model_selection import train_test_split
 from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
-from sklearn.tree import DecisionTreeClassifier
+from sklearn.tree import DecisionTreeClassifier, export_text, plot_tree
 from sklearn.utils.multiclass import type_of_target
 
-from classifiers import C45Classifier, KNNClassifier, NotApplicableError, best_k
+from classifiers import C45Classifier, KNNClassifier, NotApplicableError, best_k, fit_cart_ccp
 from clustering import denclue_clustering, diana_clustering, find_elbow_k
 
 warnings.filterwarnings("ignore")
@@ -326,8 +326,8 @@ st.markdown(
 
 # ── Classifiers ───────────────────────────────────────────────────────────────
 CLASSIFIERS = [
-    "Logistic Regression", "Decision Tree", "Random Forest", "k-NN",
-    "Gaussian NB", "Multinomial NB", "C4.5",
+    "Logistic Regression", "Decision Tree (unpruned)", "Random Forest", "k-NN",
+    "Gaussian NB", "Multinomial NB", "C4.5", "CART",
 ]
 KNN_MAX_K = 10
 
@@ -402,10 +402,26 @@ def train_classifier(name: str, X_tr, y_tr, X_te, y_te, X_raw=None):
         model = trees["C4.5 pruned"]
         return model.predict(raw_te), model, {"c45_stats": stats, "c45_tree": model}
 
+    if name == "CART":
+        # TP3: Gini tree, ccp_alpha chosen by stratified CV on the training set.
+        cart = fit_cart_ccp(X_tr, y_tr, random_state=42)
+        stats = {
+            label: {
+                "Leaves": tree.get_n_leaves(),
+                "Depth": tree.get_depth(),
+                "Train accuracy": tree.score(X_tr, y_tr),
+                "Test accuracy": tree.score(X_te, y_te),
+            }
+            for label, tree in (("CART unpruned", cart["unpruned"]), ("CART pruned", cart["pruned"]))
+        }
+        path = {k: cart[k] for k in ("alphas", "scores", "alpha", "n_folds")}
+        model = cart["pruned"]
+        return model.predict(X_te), model, {"cart_stats": stats, "cart_path": path, "cart_tree": model}
+
     lr_solver = "liblinear" if y_tr.nunique() <= 2 else "lbfgs"
     model = {
         "Logistic Regression": lambda: LogisticRegression(solver=lr_solver, max_iter=500),
-        "Decision Tree":       lambda: DecisionTreeClassifier(random_state=42),
+        "Decision Tree (unpruned)": lambda: DecisionTreeClassifier(random_state=42),
         "Random Forest":       lambda: RandomForestClassifier(random_state=42),
     }[name]()
     model.fit(X_tr, y_tr)
@@ -472,6 +488,47 @@ def render_c45(stats: dict[str, dict], tree: C45Classifier):
                 "see the text view below.")
     with st.expander("Tree as text rules", expanded=tree.n_leaves > C45_MAX_DRAWN_LEAVES):
         st.code(tree.to_text(), language=None)
+
+
+def render_cart(stats: dict[str, dict], path: dict, tree: DecisionTreeClassifier, feat_names: list[str]):
+    """TP3 §3: CART with cost-complexity pruning, ccp_alpha chosen by CV."""
+    st.divider()
+    section("🌳", "CART", "Gini Tree with Cost-Complexity Pruning")
+    c1, c2 = st.columns([1, 3])
+    c1.metric("ccp_alpha", f"{path['alpha']:.4f}")
+    c2.caption(
+        f"Candidate alphas from the cost-complexity pruning path, each scored by stratified "
+        f"{path['n_folds']}-fold cross-validation on the training set only. Best mean accuracy wins; "
+        "on ties the largest alpha (simplest tree)."
+    )
+    st.dataframe(
+        pd.DataFrame(stats).T.style.format(
+            {"Leaves": "{:.0f}", "Depth": "{:.0f}", "Train accuracy": "{:.3f}", "Test accuracy": "{:.3f}"}
+        ),
+        width="stretch",
+    )
+    fig, ax = make_chart_fig(figsize=(8, 3.5))
+    ax.plot(path["alphas"], path["scores"], marker="o", drawstyle="steps-post", color=PALETTE[1])
+    ax.axvline(path["alpha"], color=PALETTE[0], linestyle="--", label=f"chosen alpha = {path['alpha']:.4f}")
+    ax.set_xlabel("ccp_alpha")
+    ax.set_ylabel("Mean CV accuracy")
+    ax.set_title("CART — CV accuracy per ccp_alpha", fontweight="bold")
+    ax.legend(fontsize=9)
+    ax.grid(True, linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+    if tree.get_n_leaves() <= C45_MAX_DRAWN_LEAVES:
+        fig_t, ax_t = make_chart_fig(figsize=(max(10, tree.get_n_leaves() * 1.4), max(5, tree.get_depth() * 1.8)))
+        plot_tree(tree, feature_names=feat_names, class_names=[str(c) for c in tree.classes_],
+                  filled=True, rounded=True, fontsize=9, ax=ax_t)
+        ax_t.set_title("CART pruned tree", fontweight="bold")
+        fig_t.tight_layout()
+        st.pyplot(fig_t)
+    else:
+        st.info(f"The pruned tree has {tree.get_n_leaves()} leaves: too many to draw legibly, "
+                "see the text view below.")
+    with st.expander("Tree as text rules", expanded=bool(tree.get_n_leaves() > C45_MAX_DRAWN_LEAVES)):
+        st.code(export_text(tree, feature_names=feat_names), language=None)
 
 
 def render_nb_comparison(scores: dict[str, dict]):
@@ -1285,6 +1342,8 @@ def render_supervised():
             render_nb_comparison(_res["nb_comparison"])
         if "c45_stats" in _res:
             render_c45(_res["c45_stats"], _res["c45_tree"])
+        if "cart_stats" in _res:
+            render_cart(_res["cart_stats"], _res["cart_path"], _res["cart_tree"], _res["feat_names"])
 
         st.divider()
         section("🔲", "05", "Confusion Matrix")
@@ -1363,10 +1422,10 @@ with st.sidebar:
   K-Means · K-Medoids · AGNES
   DIANA · DBSCAN · DENCLUE
 - **Classification**
-  Logistic Reg. · Decision Tree
+  Logistic Reg. · Decision Tree (unpruned)
   Random Forest · k&#8209;NN
   Gaussian NB · Multinomial NB
-  C4.5
+  C4.5 · CART
 """)
     st.divider()
     st.caption("USTHB · Fouille de Données · 2025-2026")

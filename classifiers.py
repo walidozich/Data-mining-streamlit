@@ -17,6 +17,36 @@ class NotApplicableError(ValueError):
     """The algorithm cannot be applied to this data (e.g. negative values for MultinomialNB)."""
 
 
+# ── Class labels ──────────────────────────────────────────────────────────────
+
+ORDINAL_LABELS = ["Very Low", "Low", "Medium", "High", "Very High"]
+
+
+def bin_label_names(n: int) -> list[str]:
+    """Ordered text labels for n discretised classes, lowest first."""
+    names = {
+        2: ["Low", "High"],
+        3: ["Low", "Medium", "High"],
+        4: ["Low", "Medium", "High", "Very High"],
+        5: ORDINAL_LABELS,
+    }
+    return names.get(n, [f"Level {i + 1}" for i in range(n)])
+
+
+def order_class_labels(labels) -> list[str]:
+    """Natural order for display: Low < Medium < High, Level 2 < Level 10,
+    numeric labels by value, anything else alphabetically."""
+    labels = list(set(labels))
+    if all(lab in ORDINAL_LABELS for lab in labels):
+        return sorted(labels, key=ORDINAL_LABELS.index)
+    if all(lab.startswith("Level ") and lab[6:].isdigit() for lab in labels):
+        return sorted(labels, key=lambda lab: int(lab[6:]))
+    try:
+        return sorted(labels, key=float)
+    except ValueError:
+        return sorted(labels)
+
+
 # ── k-NN (TP1) ────────────────────────────────────────────────────────────────
 
 

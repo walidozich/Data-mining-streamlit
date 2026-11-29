@@ -27,6 +27,7 @@ from sklearn.tree import DecisionTreeClassifier, export_text, plot_tree
 from sklearn.utils.multiclass import type_of_target
 
 from classifiers import (
+    bin_label_names, order_class_labels,
     C45Classifier, KNNClassifier, NotApplicableError, best_k, fit_cart_ccp, fit_mlp, mlp_param_study,
 )
 from clustering import denclue_clustering, diana_clustering, find_elbow_k
@@ -242,17 +243,6 @@ def section(icon: str, badge: str, title: str):
 
 # A numeric target with more distinct values than this is treated as continuous.
 MAX_CLASSES = 20
-
-
-def bin_label_names(n: int) -> list[str]:
-    """Ordered text labels for n discretised classes, lowest first."""
-    names = {
-        2: ["Low", "High"],
-        3: ["Low", "Medium", "High"],
-        4: ["Low", "Medium", "High", "Very High"],
-        5: ["Very Low", "Low", "Medium", "High", "Very High"],
-    }
-    return names.get(n, [f"Level {i + 1}" for i in range(n)])
 
 
 def make_chart_fig(nrows=1, ncols=1, **kw):
@@ -1563,7 +1553,7 @@ def render_classification(df: pd.DataFrame):
 
         st.divider()
         section("🔲", "05", "Confusion Matrix")
-        _labels_cm = sorted({str(v) for v in _res["y_train"] + _res["y_test"] + _res["y_pred"]})
+        _labels_cm = order_class_labels({str(v) for v in _res["y_train"] + _res["y_test"] + _res["y_pred"]})
         _cm = confusion_matrix(
             [str(v) for v in _res["y_test"]],
             [str(v) for v in _res["y_pred"]],

@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 import streamlit as st
+from pandas.api.types import is_bool_dtype, is_numeric_dtype
 from scipy.cluster.hierarchy import dendrogram
 from scipy.cluster.hierarchy import linkage as scipy_linkage
 from sklearn.cluster import DBSCAN, AgglomerativeClustering, KMeans
@@ -15,15 +16,21 @@ from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
     f1_score,
-    pairwise_distances,
     precision_score,
     recall_score,
     silhouette_score,
 )
 from sklearn.model_selection import train_test_split
+from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
-from sklearn.tree import DecisionTreeClassifier
+from sklearn.tree import DecisionTreeClassifier, export_text, plot_tree
 from sklearn.utils.multiclass import type_of_target
+
+from classifiers import (
+    C45Classifier, KNNClassifier, NotApplicableError, best_k, fit_cart_ccp, fit_mlp, mlp_param_study,
+)
+from clustering import denclue_clustering, diana_clustering, find_elbow_k
+from regression import fit_linear_regression
 
 warnings.filterwarnings("ignore")
 
@@ -54,8 +61,10 @@ plt.rcParams.update({
     "text.color": "#374151",
     "font.family": "sans-serif",
 })
-PALETTE = ["#9B1C1C", "#DC2626", "#F97316", "#D97706", "#059669", "#0284C7",
-           "#7C3AED", "#DB2777", "#65A30D", "#0891B2"]
+# Categorical palette: brand red first, then hues far apart so adjacent clusters /
+# models stay distinguishable (two reds side by side looked like one cluster).
+PALETTE = ["#9B1C1C", "#0284C7", "#D97706", "#059669", "#7C3AED", "#DB2777",
+           "#0891B2", "#65A30D", "#F97316", "#DC2626"]
 
 # ── CSS ───────────────────────────────────────────────────────────────────────
 st.markdown("""
@@ -231,91 +240,25 @@ def section(icon: str, badge: str, title: str):
     )
 
 
+# A numeric target with more distinct values than this is treated as continuous.
+MAX_CLASSES = 20
+
+
+def bin_label_names(n: int) -> list[str]:
+    """Ordered text labels for n discretised classes, lowest first."""
+    names = {
+        2: ["Low", "High"],
+        3: ["Low", "Medium", "High"],
+        4: ["Low", "Medium", "High", "Very High"],
+        5: ["Very Low", "Low", "Medium", "High", "Very High"],
+    }
+    return names.get(n, [f"Level {i + 1}" for i in range(n)])
+
+
 def make_chart_fig(nrows=1, ncols=1, **kw):
     fig, ax = plt.subplots(nrows, ncols, **kw)
     fig.patch.set_facecolor("white")
     return fig, ax
-
-
-# ── Custom Clustering Algorithms ──────────────────────────────────────────────
-
-def diana_clustering(X: np.ndarray, n_clusters: int) -> np.ndarray:
-    """Divisive Analysis (DIANA) hierarchical clustering."""
-    n = len(X)
-    clusters: list[list[int]] = [list(range(n))]
-
-    while len(clusters) < n_clusters:
-        best_idx, best_diam = -1, -1.0
-        for ci, cluster in enumerate(clusters):
-            if len(cluster) < 2:
-                continue
-            sub = X[cluster]
-            diam = pairwise_distances(sub).max()
-            if diam > best_diam:
-                best_diam, best_idx = diam, ci
-        if best_idx == -1:
-            break
-
-        cluster = clusters[best_idx]
-        sub = X[cluster]
-        km = KMeans(n_clusters=2, random_state=42, n_init="auto").fit(sub)
-        c0 = [cluster[i] for i, l in enumerate(km.labels_) if l == 0]
-        c1 = [cluster[i] for i, l in enumerate(km.labels_) if l == 1]
-        clusters.pop(best_idx)
-        if c0:
-            clusters.append(c0)
-        if c1:
-            clusters.append(c1)
-
-    labels = np.zeros(n, dtype=int)
-    for i, cluster in enumerate(clusters):
-        for idx in cluster:
-            labels[idx] = i
-    return labels
-
-
-def denclue_clustering(
-    X: np.ndarray, sigma: float = 1.0, tol: float = 1e-4, max_iter: int = 60
-) -> np.ndarray:
-    """
-    Simplified DENCLUE via Gaussian kernel density gradient ascent.
-    Each point climbs to its density attractor; nearby attractors are merged.
-    """
-    X = X.astype(float)
-    n = len(X)
-    attractors: list[np.ndarray] = []
-    attractor_ids: list[int] = []
-
-    for i in range(n):
-        x = X[i].copy()
-        for _ in range(max_iter):
-            diffs = X - x
-            sq = np.sum(diffs ** 2, axis=1)
-            w = np.exp(-sq / (2 * sigma ** 2))
-            w_sum = w.sum()
-            if w_sum == 0:
-                break
-            x_new = (w[:, None] * X).sum(axis=0) / w_sum
-            if np.linalg.norm(x_new - x) < tol:
-                x = x_new
-                break
-            x = x_new
-
-        found = -1
-        for j, attr in enumerate(attractors):
-            if np.linalg.norm(x - attr) < sigma * 0.6:
-                found = j
-                break
-        if found == -1:
-            attractors.append(x)
-            attractor_ids.append(len(attractors) - 1)
-        else:
-            attractor_ids.append(found)
-
-    labels = np.array(attractor_ids)
-    unique = np.unique(labels)
-    remap = {old: new for new, old in enumerate(unique)}
-    return np.array([remap[l] for l in labels])
 
 
 def plot_clusters(components: np.ndarray, labels: np.ndarray, title: str):
@@ -347,43 +290,34 @@ for key in (
     # clustering
     "elbow_distortions", "elbow_max_k",
     "dendro_Z", "dendro_title",
+    "elbow_suggested_k", "elbow_X_hash",
     "clust_labels", "clust_comp2d", "clust_algo",
     "compare_results", "compare_comp2d", "compare_X_hash",
     # supervised
-    "comparison_df", "single_model_results",
+    "X_train", "X_test", "y_train", "y_test", "X_raw",
+    "comparison_df", "comparison_skipped", "single_model_results", "mlp_study",
+    "reg_results",
 ):
     if key not in st.session_state:
         st.session_state[key] = None
 
-# ── Sidebar ───────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("## ⬡ DataMine Studio")
-    st.markdown("A reusable data analysis workbench for preprocessing, clustering, and classification.")
-    st.divider()
+# Results computed FROM the data. They become invalid whenever the data changes.
+DERIVED_KEYS = (
+    "elbow_distortions", "elbow_max_k", "elbow_suggested_k", "elbow_X_hash",
+    "dendro_Z", "dendro_title",
+    "clust_labels", "clust_comp2d", "clust_algo",
+    "compare_results", "compare_comp2d", "compare_X_hash",
+    "X_train", "X_test", "y_train", "y_test", "X_raw",
+    "comparison_df", "comparison_skipped", "single_model_results", "mlp_study",
+    "reg_results",
+)
 
-    if st.session_state.processed_df is not None:
-        df_info = st.session_state.processed_df
-        st.markdown("### Dataset")
-        c1, c2 = st.columns(2)
-        c1.metric("Rows", f"{len(df_info):,}")
-        c2.metric("Cols", len(df_info.columns))
-        num_count = len(df_info.select_dtypes(include=np.number).columns)
-        missing = int(df_info.isnull().sum().sum())
-        c1.metric("Numeric", num_count)
-        c2.metric("Missing", missing)
-        st.divider()
 
-    st.markdown("### Algorithms available")
-    st.markdown("""
-- **Clustering**
-  K-Means · K-Medoids · AGNES
-  DIANA · DBSCAN · DENCLUE
-- **Classification**
-  Logistic Reg. · Decision Tree
-  Random Forest
-""")
-    st.divider()
-    st.caption("USTHB · Fouille de Données · 2025-2026")
+def set_processed_df(new_df: pd.DataFrame):
+    """Replace the working dataset and discard every result computed on the old one."""
+    st.session_state.processed_df = new_df
+    for k in DERIVED_KEYS:
+        st.session_state[k] = None
 
 # ── App Title ─────────────────────────────────────────────────────────────────
 st.markdown(
@@ -395,12 +329,338 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# ── Classifiers ───────────────────────────────────────────────────────────────
+CLASSIFIERS = [
+    "Logistic Regression", "Decision Tree (unpruned)", "Random Forest", "k-NN",
+    "Gaussian NB", "Multinomial NB", "C4.5", "CART", "MLP",
+]
+KNN_MAX_K = 10
+
+
+def classification_metrics(y_true, y_pred) -> dict:
+    avg = "weighted"
+    return {
+        "Accuracy":  accuracy_score(y_true, y_pred),
+        "Precision": precision_score(y_true, y_pred, average=avg, zero_division=0),
+        "Recall":    recall_score(y_true, y_pred, average=avg, zero_division=0),
+        "F1-Score":  f1_score(y_true, y_pred, average=avg, zero_division=0),
+    }
+
+
+def train_classifier(name: str, X_tr, y_tr, X_te, y_te, X_raw=None):
+    """Fit `name` on the training set and predict the test set.
+
+    Returns (y_pred, fitted_model, extras); extras holds algorithm-specific
+    results shown in the detailed view (e.g. the k-NN sweep). `X_raw` holds the
+    features before one-hot encoding (same index), used by C4.5.
+    """
+    extras = {}
+    if name == "k-NN":
+        # TP1: try k = 1..10, keep the k with the highest precision.
+        max_k = min(KNN_MAX_K, len(X_tr))
+        model = KNNClassifier(k=max_k).fit(X_tr, y_tr)
+        dist = model.distances(X_te)
+        sweep = []
+        for k in range(1, max_k + 1):
+            model.k = k
+            sweep.append({"k": k, **classification_metrics(y_te, model.predict_from_distances(dist))})
+        model.k = best_k(sweep)
+        extras = {"knn_sweep": sweep, "best_k": model.k}
+        return model.predict_from_distances(dist), model, extras
+
+    if name in ("Gaussian NB", "Multinomial NB"):
+        # TP2/3: both variants trained on the same split, shown side by side.
+        X_tr_d, X_te_d = np.asarray(X_tr, dtype=float), np.asarray(X_te, dtype=float)
+        multinomial_ok = (X_tr_d >= 0).all() and (X_te_d >= 0).all()
+        if name == "Multinomial NB" and not multinomial_ok:
+            raise NotApplicableError(
+                "Multinomial NB models counts/frequencies and needs non-negative features. "
+                "Some features are negative (e.g. after Standardization): use Min-Max Scaling "
+                "in Preprocessing, or choose Gaussian NB."
+            )
+        fitted = {"Gaussian NB": GaussianNB().fit(X_tr_d, y_tr)}
+        if multinomial_ok:
+            fitted["Multinomial NB"] = MultinomialNB().fit(X_tr_d, y_tr)
+        extras = {"nb_comparison": {
+            nb_name: classification_metrics(y_te, nb.predict(X_te_d)) for nb_name, nb in fitted.items()
+        }}
+        model = fitted[name]
+        return model.predict(X_te_d), model, extras
+
+    if name == "C4.5":
+        # TP3: original (non one-hot) columns, pruned vs unpruned tree.
+        raw_tr = X_raw.loc[X_tr.index] if X_raw is not None else X_tr
+        raw_te = X_raw.loc[X_te.index] if X_raw is not None else X_te
+        trees = {
+            "C4.5 unpruned": C45Classifier(prune=False).fit(raw_tr, y_tr),
+            "C4.5 pruned":   C45Classifier(prune=True).fit(raw_tr, y_tr),
+        }
+        stats = {
+            label: {
+                "Leaves": tree.n_leaves,
+                "Depth": tree.depth,
+                "Train accuracy": accuracy_score(y_tr, tree.predict(raw_tr)),
+                "Test accuracy": accuracy_score(y_te, tree.predict(raw_te)),
+            }
+            for label, tree in trees.items()
+        }
+        model = trees["C4.5 pruned"]
+        return model.predict(raw_te), model, {"c45_stats": stats, "c45_tree": model}
+
+    if name == "CART":
+        # TP3: Gini tree, ccp_alpha chosen by stratified CV on the training set.
+        cart = fit_cart_ccp(X_tr, y_tr, random_state=42)
+        stats = {
+            label: {
+                "Leaves": tree.get_n_leaves(),
+                "Depth": tree.get_depth(),
+                "Train accuracy": tree.score(X_tr, y_tr),
+                "Test accuracy": tree.score(X_te, y_te),
+            }
+            for label, tree in (("CART unpruned", cart["unpruned"]), ("CART pruned", cart["pruned"]))
+        }
+        path = {k: cart[k] for k in ("alphas", "scores", "alpha", "n_folds")}
+        model = cart["pruned"]
+        return model.predict(X_te), model, {"cart_stats": stats, "cart_path": path, "cart_tree": model}
+
+    if name == "MLP":
+        # TP5: scaler + MLPClassifier(16, 8) in one pipeline fitted on the training set.
+        info = fit_mlp(X_tr, y_tr, random_state=42)
+        model = info.pop("model")
+        proba = model.predict_proba(X_te.iloc[:8])
+        preview = pd.DataFrame({"Actual": y_te.iloc[:8].astype(str).values,
+                                "Predicted": model.predict(X_te.iloc[:8]).astype(str)})
+        for i, cls in enumerate(model.classes_):
+            preview[f"P({cls})"] = proba[:, i].round(4)
+        return model.predict(X_te), model, {"mlp_info": info, "mlp_proba": preview}
+
+    lr_solver = "liblinear" if y_tr.nunique() <= 2 else "lbfgs"
+    model = {
+        "Logistic Regression": lambda: LogisticRegression(solver=lr_solver, max_iter=500),
+        "Decision Tree (unpruned)": lambda: DecisionTreeClassifier(random_state=42),
+        "Random Forest":       lambda: RandomForestClassifier(random_state=42),
+    }[name]()
+    model.fit(X_tr, y_tr)
+    return model.predict(X_te), model, extras
+
+
+C45_MAX_DRAWN_LEAVES = 30
+
+
+def draw_c45_tree(tree: C45Classifier):
+    """TP3 drawing: internal nodes show the attribute, leaves the class, with class counts."""
+    n_leaves, height = tree.n_leaves, max(tree.depth, 1)
+    fig, ax = make_chart_fig(figsize=(max(8, n_leaves * 1.3), max(4, height * 1.6)))
+    rank = iter(range(n_leaves))
+    colours = {c: PALETTE[i % len(PALETTE)] for i, c in enumerate(tree.classes_)}
+
+    def place(node, level):
+        y = 1 - level / height
+        if node.is_leaf:
+            x = (next(rank) + 0.5) / n_leaves
+        else:
+            kids = [(key, place(child, level + 1)) for key, child in node.children.items()]
+            x = float(np.mean([pos[0] for _, pos in kids]))
+            for key, (xc, yc) in kids:
+                ax.plot([x, xc], [y, yc], color="#94A3B8", lw=1, zorder=1)
+                edge = f"{key} {node.threshold:.3g}" if node.threshold is not None else str(key)
+                ax.text((x + xc) / 2, (y + yc) / 2, edge, fontsize=8, ha="center",
+                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none"))
+        counts = "/".join(str(int(v)) for v in node.counts)
+        text = f"{node.label}\n[{counts}]" if node.is_leaf else f"{node.attribute}\n[{counts}]"
+        ax.text(x, y, text, ha="center", va="center", fontsize=9, zorder=2,
+                color="white" if node.is_leaf else "#1E293B",
+                bbox=dict(boxstyle="round", fc=colours[node.label] if node.is_leaf else "#F1F5F9",
+                          ec="#475569"))
+        return x, y
+
+    place(tree.root_, 0)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(-0.12, 1.12)
+    ax.axis("off")
+    ax.set_title(f"C4.5 pruned tree  [{' / '.join(map(str, tree.classes_))}]", fontweight="bold")
+    fig.tight_layout()
+    return fig
+
+
+def render_c45(stats: dict[str, dict], tree: C45Classifier):
+    """TP3 §2: pruned vs unpruned C4.5 and the pruned tree."""
+    st.divider()
+    section("🌲", "C4.5", "Gain Ratio Tree with Pessimistic Pruning")
+    st.caption(
+        "Gain ratio (among splits with at least average gain), binary thresholds on numeric "
+        "attributes, one branch per category, pessimistic pruning with confidence factor 0.25."
+    )
+    st.dataframe(
+        pd.DataFrame(stats).T.style.format(
+            {"Leaves": "{:.0f}", "Depth": "{:.0f}", "Train accuracy": "{:.3f}", "Test accuracy": "{:.3f}"}
+        ),
+        width="stretch",
+    )
+    if tree.n_leaves <= C45_MAX_DRAWN_LEAVES:
+        st.pyplot(draw_c45_tree(tree))
+    else:
+        st.info(f"The pruned tree has {tree.n_leaves} leaves: too many to draw legibly, "
+                "see the text view below.")
+    with st.expander("Tree as text rules", expanded=tree.n_leaves > C45_MAX_DRAWN_LEAVES):
+        st.code(tree.to_text(), language=None)
+
+
+def render_mlp(info: dict, proba: pd.DataFrame):
+    """TP5: convergence, loss curve, probabilities, and the hyperparameter study."""
+    st.divider()
+    section("🧠", "MLP", "Neural Network (Multilayer Perceptron)")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Layers", " → ".join(map(str, info["layers"])))
+    c2.metric("Iterations", f"{info['n_iter']} / {info['max_iter']}")
+    c3.metric("Final loss", f"{info['loss']:.4f}")
+    c4.metric("Converged", "Yes" if info["converged"] else "No")
+    if not info["converged"]:
+        st.warning("The network hit the iteration limit before converging.")
+    st.caption(f"ReLU hidden layers, output activation: {info['out_activation']}. "
+               "Features standardised with training-set statistics only (pipeline).")
+    fig, ax = make_chart_fig(figsize=(8, 3.4))
+    ax.plot(info["loss_curve"], color=PALETTE[0], linewidth=2)
+    ax.set_xlabel("Iteration (epoch)")
+    ax.set_ylabel("Loss (cross-entropy)")
+    ax.set_title("MLP learning curve", fontweight="bold")
+    ax.grid(True, linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+    st.markdown("**Predicted probabilities** (first test rows)")
+    st.dataframe(proba, hide_index=True, width="stretch")
+
+    st.markdown("**Influence of the network's parameters**")
+    st.caption("One parameter varied at a time; stratified 7-fold CV on the training set, then the "
+               "test set. 18 configurations: this can take about a minute.")
+    if st.button("Run hyperparameter study"):
+        bar = st.progress(0.0, text="Starting…")
+        st.session_state.mlp_study = pd.DataFrame(mlp_param_study(
+            st.session_state.X_train, st.session_state.y_train,
+            st.session_state.X_test, st.session_state.y_test, random_state=42,
+            on_progress=lambda done, total, label: bar.progress(done / total, text=f"{done}/{total} · {label}"),
+        ))
+        bar.empty()
+    study = st.session_state.mlp_study
+    if study is not None:
+        st.dataframe(study.style.format({"CV mean": "{:.4f}", "CV std": "{:.4f}", "Test accuracy": "{:.4f}"}),
+                     hide_index=True, width="stretch")
+        fig, axes = make_chart_fig(1, 4, figsize=(16, 3.8), sharey=True)
+        for ax, (family, group) in zip(axes, study.groupby("Parameter", sort=False)):
+            ax.errorbar(group["Value"], group["CV mean"], yerr=group["CV std"], marker="o",
+                        capsize=4, color=PALETTE[0], label="CV")
+            ax.plot(group["Value"], group["Test accuracy"], marker="s", linestyle="--",
+                    color=PALETTE[1], label="Test")
+            ax.set_title(family, fontweight="bold")
+            ax.tick_params(axis="x", rotation=35)
+            ax.grid(True, linestyle="--", alpha=0.4)
+        axes[0].set_ylabel("Accuracy")
+        axes[0].legend()
+        fig.tight_layout()
+        st.pyplot(fig)
+
+
+def render_cart(stats: dict[str, dict], path: dict, tree: DecisionTreeClassifier, feat_names: list[str]):
+    """TP3 §3: CART with cost-complexity pruning, ccp_alpha chosen by CV."""
+    st.divider()
+    section("🌳", "CART", "Gini Tree with Cost-Complexity Pruning")
+    c1, c2 = st.columns([1, 3])
+    c1.metric("ccp_alpha", f"{path['alpha']:.4f}")
+    c2.caption(
+        f"Candidate alphas from the cost-complexity pruning path, each scored by stratified "
+        f"{path['n_folds']}-fold cross-validation on the training set only. Best mean accuracy wins; "
+        "on ties the largest alpha (simplest tree)."
+    )
+    st.dataframe(
+        pd.DataFrame(stats).T.style.format(
+            {"Leaves": "{:.0f}", "Depth": "{:.0f}", "Train accuracy": "{:.3f}", "Test accuracy": "{:.3f}"}
+        ),
+        width="stretch",
+    )
+    fig, ax = make_chart_fig(figsize=(8, 3.5))
+    ax.plot(path["alphas"], path["scores"], marker="o", drawstyle="steps-post", color=PALETTE[1])
+    ax.axvline(path["alpha"], color=PALETTE[0], linestyle="--", label=f"chosen alpha = {path['alpha']:.4f}")
+    ax.set_xlabel("ccp_alpha")
+    ax.set_ylabel("Mean CV accuracy")
+    ax.set_title("CART — CV accuracy per ccp_alpha", fontweight="bold")
+    ax.legend(fontsize=9)
+    ax.grid(True, linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+    if tree.get_n_leaves() <= C45_MAX_DRAWN_LEAVES:
+        fig_t, ax_t = make_chart_fig(figsize=(max(10, tree.get_n_leaves() * 1.4), max(5, tree.get_depth() * 1.8)))
+        plot_tree(tree, feature_names=feat_names, class_names=[str(c) for c in tree.classes_],
+                  filled=True, rounded=True, fontsize=9, ax=ax_t)
+        ax_t.set_title("CART pruned tree", fontweight="bold")
+        fig_t.tight_layout()
+        st.pyplot(fig_t)
+    else:
+        st.info(f"The pruned tree has {tree.get_n_leaves()} leaves: too many to draw legibly, "
+                "see the text view below.")
+    with st.expander("Tree as text rules", expanded=bool(tree.get_n_leaves() > C45_MAX_DRAWN_LEAVES)):
+        st.code(export_text(tree, feature_names=feat_names), language=None)
+
+
+def render_nb_comparison(scores: dict[str, dict]):
+    """TP2/3 §6: GaussianNB vs MultinomialNB on the same split."""
+    st.divider()
+    section("⚖️", "NB", "Gaussian vs Multinomial Naive Bayes")
+    if "Multinomial NB" not in scores:
+        st.info("Multinomial NB not shown: it needs non-negative features.")
+    nb_df = pd.DataFrame(scores).T
+    st.dataframe(nb_df.style.format("{:.4f}"), width="stretch")
+    fig, ax = make_chart_fig(figsize=(8, 3.6))
+    x = np.arange(len(nb_df.columns))
+    w = 0.8 / len(nb_df)
+    for i, (name, row) in enumerate(nb_df.iterrows()):
+        bars = ax.bar(x + i * w, row.values, w - 0.02, label=name, color=PALETTE[i], edgecolor="white")
+        ax.bar_label(bars, fmt="%.2f", fontsize=8, padding=2)
+    ax.set_xticks(x + w * (len(nb_df) - 1) / 2)
+    ax.set_xticklabels(nb_df.columns)
+    ax.set_ylim(0, 1.15)
+    ax.set_title("GaussianNB vs MultinomialNB", fontweight="bold")
+    ax.legend(fontsize=9, loc="lower right")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+
+
+def render_knn_sweep(sweep: list[dict], k_best: int):
+    """TP1 §8-9: metrics for every k and the chosen k (highest precision)."""
+    st.divider()
+    section("🔢", "k-NN", "Choice of k")
+    c1, c2 = st.columns([1, 3])
+    c1.metric("Best k", k_best)
+    c2.caption(
+        "k = 1…10 tried on the test set (as in TP1); best k = highest precision, "
+        "smallest k on ties. Features are z-scored with training-set statistics only."
+    )
+    sweep_df = pd.DataFrame(sweep)
+    fig, ax = make_chart_fig(figsize=(8, 3.8))
+    for i, metric in enumerate(["Accuracy", "Precision", "Recall", "F1-Score"]):
+        ax.plot(sweep_df["k"], sweep_df[metric], "o-", color=PALETTE[i], label=metric, linewidth=2)
+    ax.axvline(k_best, color="#94A3B8", linestyle="--", linewidth=1.5)
+    ax.set_xticks(sweep_df["k"])
+    ax.set_xlabel("k")
+    ax.set_ylabel("Score")
+    ax.set_title("k-NN — Metrics per k", fontweight="bold")
+    ax.legend(fontsize=9, framealpha=0.85)
+    ax.grid(True, linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+    st.dataframe(
+        sweep_df.style.format({m: "{:.4f}" for m in ["Accuracy", "Precision", "Recall", "F1-Score"]})
+        .highlight_max(subset=["Precision"], color="#FEE2E2"),
+        hide_index=True, width="stretch",
+    )
+
+
 tab1, tab2, tab3 = st.tabs(["⚙️  Preprocessing", "🔵  Clustering", "🎯  Supervised Learning"])
 
 # ═══════════════════════════════════════════════════════════════════
 # VOLET 1 — PREPROCESSING
 # ═══════════════════════════════════════════════════════════════════
-with tab1:
+def render_preprocessing():
 
     # ── Import ──
     section("📂", "01", "Data Import")
@@ -413,17 +673,14 @@ with tab1:
             if _file_id != st.session_state._last_file_id:
                 st.session_state._last_file_id = _file_id
                 st.session_state.df = pd.read_csv(uploaded_file)
-                st.session_state.processed_df = st.session_state.df.copy()
-                for _k in ("prep_show_stats", "prep_show_dtypes", "prep_viz",
-                           "elbow_distortions", "elbow_max_k", "dendro_Z", "dendro_title",
-                           "clust_labels", "clust_comp2d", "clust_algo",
-                           "comparison_df", "single_model_results"):
+                set_processed_df(st.session_state.df.copy())
+                for _k in ("prep_show_stats", "prep_show_dtypes", "prep_viz"):
                     st.session_state[_k] = None
                 st.success(f"Loaded **{uploaded_file.name}** — {len(st.session_state.df):,} rows × {len(st.session_state.df.columns)} columns")
 
     if st.session_state.df is None:
         st.info("Upload a CSV file to get started.")
-        st.stop()
+        return
 
     df = st.session_state.processed_df
 
@@ -461,7 +718,7 @@ with tab1:
     col_c1, col_c2 = st.columns([1, 2])
     with col_c1:
         if st.button("Drop rows with NaN"):
-            st.session_state.processed_df = df.dropna()
+            set_processed_df(df.dropna())
             st.success("Rows with missing values removed.")
             st.rerun()
     with col_c2:
@@ -469,7 +726,7 @@ with tab1:
         if st.button("Fill Missing Values"):
             df_filled = df.copy()
             for col in df_filled.columns:
-                if df_filled[col].dtype in [np.float64, np.int64]:
+                if is_numeric_dtype(df_filled[col]) and not is_bool_dtype(df_filled[col]):
                     if fill_strategy == "Mean":
                         df_filled[col] = df_filled[col].fillna(df_filled[col].mean())
                     elif fill_strategy == "Median":
@@ -482,7 +739,7 @@ with tab1:
                     mv = df_filled[col].mode(dropna=True)
                     if not mv.empty:
                         df_filled[col] = df_filled[col].fillna(mv[0])
-            st.session_state.processed_df = df_filled
+            set_processed_df(df_filled)
             st.success(f"Missing values filled using **{fill_strategy}**.")
             st.rerun()
 
@@ -506,7 +763,7 @@ with tab1:
                 scaler = MinMaxScaler() if norm_strategy == "Min-Max Scaling" else StandardScaler()
                 df_norm = df.copy()
                 df_norm[selected_cols] = scaler.fit_transform(df[selected_cols])
-                st.session_state.processed_df = df_norm
+                set_processed_df(df_norm)
                 st.success(f"**{norm_strategy}** applied to {len(selected_cols)} column(s).")
                 st.rerun()
 
@@ -576,38 +833,101 @@ with tab1:
 # ═══════════════════════════════════════════════════════════════════
 # VOLET 2 — CLUSTERING
 # ═══════════════════════════════════════════════════════════════════
-with tab2:
+def render_clustering():
     if st.session_state.processed_df is None:
         st.info("Load and preprocess data in the **Preprocessing** tab first.")
-        st.stop()
+        return
 
     df = st.session_state.processed_df
     num_df_raw = df.select_dtypes(include=[np.number]).dropna()
 
     if num_df_raw.empty or len(num_df_raw) < 4:
         st.warning("Need at least 4 numeric rows for clustering.")
-        st.stop()
+        return
 
     X_clust = num_df_raw.to_numpy(dtype=float)
     max_k = min(10, len(X_clust) - 1)
+    ALGOS = ["K-Means", "K-Medoids", "AGNES", "DIANA", "DBSCAN", "DENCLUE"]
+
+    # ── Elbow Curve (FIRST — suggests best k) ──
+    section("📈", "01", "Elbow Curve & Suggested k")
+
+    _x_hash = (X_clust.shape, float(X_clust.sum()))
+    _need_recompute = (
+        st.session_state.elbow_distortions is None
+        or st.session_state.elbow_X_hash != _x_hash
+    )
+
+    col_eb1, col_eb2 = st.columns([1, 3])
+    with col_eb1:
+        _btn_elbow = st.button("Recompute elbow", help="Recompute inertia for k = 1…K")
+
+    if _need_recompute or _btn_elbow:
+        with st.spinner("Computing elbow curve…"):
+            distortions = []
+            for _k in range(1, max_k + 1):
+                _km = KMeans(n_clusters=_k, random_state=42, n_init="auto").fit(X_clust)
+                distortions.append(_km.inertia_)
+            st.session_state.elbow_distortions = distortions
+            st.session_state.elbow_max_k = max_k
+            st.session_state.elbow_X_hash = _x_hash
+            st.session_state.elbow_suggested_k = find_elbow_k(distortions)
+
+    _Ks = list(range(1, st.session_state.elbow_max_k + 1))
+    _dist = st.session_state.elbow_distortions
+    _best_k = int(st.session_state.elbow_suggested_k)
+
+    cm_eb1, cm_eb2, cm_eb3 = st.columns(3)
+    cm_eb1.metric("Suggested k", _best_k)
+    cm_eb2.metric(f"Inertia at k={_best_k}", f"{_dist[_best_k - 1]:,.2f}")
+    cm_eb3.metric("k range tested", f"1 – {st.session_state.elbow_max_k}")
+
+    fig_el, ax_el = make_chart_fig(figsize=(8, 3.8))
+    ax_el.plot(_Ks, _dist, "o-", color=PALETTE[0], linewidth=2.5,
+               markersize=7, markerfacecolor=PALETTE[1])
+    ax_el.fill_between(_Ks, _dist, alpha=0.08, color=PALETTE[0])
+    ax_el.axvline(_best_k, color=PALETTE[2], linestyle="--", linewidth=2,
+                  label=f"Suggested k = {_best_k}")
+    ax_el.scatter([_best_k], [_dist[_best_k - 1]], s=180, facecolor="none",
+                  edgecolor=PALETTE[2], linewidth=2.5, zorder=5)
+    ax_el.set_xlabel("k", fontsize=11)
+    ax_el.set_ylabel("Inertia", fontsize=11)
+    ax_el.set_title("Elbow Method — Optimal k", fontsize=13, fontweight="bold")
+    ax_el.legend(loc="upper right", fontsize=10, framealpha=0.85)
+    ax_el.grid(True, linestyle="--", alpha=0.4)
+    fig_el.tight_layout()
+    st.pyplot(fig_el)
+
+    with st.expander("Inertia values per k", expanded=False):
+        _inertia_df = pd.DataFrame({
+            "k": _Ks,
+            "Inertia": [f"{v:,.4f}" for v in _dist],
+            "Δ Inertia": ["—"] + [f"{_dist[i] - _dist[i-1]:,.4f}" for i in range(1, len(_dist))],
+        })
+        st.dataframe(_inertia_df, hide_index=True, width="stretch")
+
+    st.divider()
 
     # ── Algorithm Selection ──
-    section("⚙️", "01", "Configuration")
+    section("⚙️", "02", "Configuration")
 
-    ALGOS = ["K-Means", "K-Medoids", "AGNES", "DIANA", "DBSCAN", "DENCLUE"]
     col_a1, col_a2 = st.columns([1, 2])
     with col_a1:
         algo = st.selectbox("Algorithm", ALGOS)
 
+    _default_k = min(_best_k, max_k)
+
     # Per-algorithm parameters
     with col_a2:
         if algo in ("K-Means", "K-Medoids", "DIANA"):
-            k_value = st.slider("Number of clusters k", 2, max(2, max_k), min(3, max_k))
+            k_value = st.slider("Number of clusters k", 2, max(2, max_k), _default_k,
+                                help=f"Default = {_best_k} (from elbow curve)")
 
         elif algo == "AGNES":
             col_ag1, col_ag2 = st.columns(2)
             with col_ag1:
-                k_value = st.slider("Number of clusters k", 2, max(2, max_k), min(3, max_k))
+                k_value = st.slider("Number of clusters k", 2, max(2, max_k), _default_k,
+                                    help=f"Default = {_best_k} (from elbow curve)")
             with col_ag2:
                 agnes_linkage = st.selectbox("Linkage", ["ward", "complete", "average", "single"])
 
@@ -628,33 +948,6 @@ with tab2:
 
     st.divider()
 
-    # ── Elbow Curve (k-based methods) ──
-    # Results are saved to session_state so they survive subsequent button clicks.
-    if algo in ("K-Means", "K-Medoids", "AGNES", "DIANA"):
-        if st.button("Show Elbow Curve"):
-            with st.spinner("Computing elbow curve…"):
-                distortions = []
-                for _k in range(1, max_k + 1):
-                    _km = KMeans(n_clusters=_k, random_state=42, n_init="auto").fit(X_clust)
-                    distortions.append(_km.inertia_)
-                st.session_state.elbow_distortions = distortions
-                st.session_state.elbow_max_k = max_k
-
-    if st.session_state.elbow_distortions is not None:
-        section("📈", "02", "Elbow Curve")
-        _Ks = list(range(1, st.session_state.elbow_max_k + 1))
-        _dist = st.session_state.elbow_distortions
-        fig_el, ax_el = make_chart_fig(figsize=(7, 3.5))
-        ax_el.plot(_Ks, _dist, "o-", color=PALETTE[0], linewidth=2.5,
-                   markersize=7, markerfacecolor=PALETTE[1])
-        ax_el.fill_between(_Ks, _dist, alpha=0.08, color=PALETTE[0])
-        ax_el.set_xlabel("k", fontsize=11)
-        ax_el.set_ylabel("Inertia", fontsize=11)
-        ax_el.set_title("Elbow Method — Optimal k", fontsize=13, fontweight="bold")
-        ax_el.grid(True, linestyle="--", alpha=0.4)
-        fig_el.tight_layout()
-        st.pyplot(fig_el)
-
     # ── Dendrogram (hierarchical methods) ──
     if algo in ("AGNES", "DIANA"):
         if st.button("Show Dendrogram"):
@@ -666,7 +959,7 @@ with tab2:
                 st.session_state.dendro_title = f"Dendrogram ({algo}, linkage={_lm})"
 
     if st.session_state.dendro_Z is not None:
-        section("🌳", "02b", "Dendrogram")
+        section("🌳", "03", "Dendrogram")
         _Z = st.session_state.dendro_Z
         fig_dg, ax_dg = make_chart_fig(figsize=(10, 4))
         dendrogram(_Z, ax=ax_dg, truncate_mode="lastp", p=20,
@@ -682,7 +975,7 @@ with tab2:
     st.divider()
 
     # ── Run Clustering ──
-    section("▶️", "03", "Run & Evaluate")
+    section("▶️", "04", "Run & Evaluate")
 
     if st.button("Run Clustering"):
         with st.spinner(f"Running {algo}…"):
@@ -692,7 +985,7 @@ with tab2:
                 elif algo == "K-Medoids":
                     if KMedoids is None:
                         st.error("Install `scikit-learn-extra` to use K-Medoids.")
-                        st.stop()
+                        return
                     labels = KMedoids(n_clusters=k_value, random_state=42).fit_predict(X_clust)
                 elif algo == "AGNES":
                     labels = AgglomerativeClustering(n_clusters=k_value, linkage=agnes_linkage).fit_predict(X_clust)
@@ -704,7 +997,7 @@ with tab2:
                     labels = denclue_clustering(X_clust, sigma=sigma_val, tol=tol_val)
             except Exception as exc:
                 st.error(f"Clustering failed: {exc}")
-                st.stop()
+                return
 
         _n_comp = min(2, min(X_clust.shape))
         if _n_comp < 2:
@@ -738,11 +1031,11 @@ with tab2:
             cm3.metric("Silhouette Score", "N/A")
 
         st.divider()
-        section("🗺️", "04", f"Cluster Visualisation — {s_algo} (PCA)")
+        section("🗺️", "05", f"Cluster Visualisation — {s_algo} (PCA)")
         st.pyplot(plot_clusters(comp2d, labels, f"{s_algo} — Cluster Projection (PCA)"))
 
         st.divider()
-        section("📦", "05", "Cluster Composition")
+        section("📦", "06", "Cluster Composition")
         size_data = (pd.Series(labels).value_counts().sort_index()
                      .rename_axis("Cluster").reset_index(name="Size"))
         size_data["Cluster"] = size_data["Cluster"].apply(
@@ -764,7 +1057,7 @@ with tab2:
 
     # ── Compare All Algorithms (3x2 grid) ──
     st.divider()
-    section("🧩", "06", "Compare All Algorithms")
+    section("🧩", "07", "Compare All Algorithms")
 
     _cmp_k_default = locals().get("k_value", min(3, max_k))
     _cmp_link_default = locals().get("agnes_linkage", "ward")
@@ -835,7 +1128,8 @@ with tab2:
                 ax_g.text(0.5, 0.5, f"{_name}\n(unavailable)",
                           ha="center", va="center", transform=ax_g.transAxes,
                           fontsize=12, color="#9CA3AF", fontweight="bold")
-                ax_g.set_xticks([]); ax_g.set_yticks([])
+                ax_g.set_xticks([])
+                ax_g.set_yticks([])
                 for spine in ax_g.spines.values():
                     spine.set_color("#E5E7EB")
                 continue
@@ -872,13 +1166,157 @@ with tab2:
 # ═══════════════════════════════════════════════════════════════════
 # VOLET 3 — SUPERVISED LEARNING
 # ═══════════════════════════════════════════════════════════════════
-with tab3:
+def render_supervised():
     if st.session_state.processed_df is None:
         st.info("Load and preprocess data in the **Preprocessing** tab first.")
-        st.stop()
+        return
+    # Classification returns early until a split exists; regression has its own
+    # target and split, so it is rendered independently.
+    render_classification(st.session_state.processed_df)
+    render_regression(st.session_state.processed_df)
 
-    df = st.session_state.processed_df
 
+def render_regression(df: pd.DataFrame):
+    """TP4: simple and multiple linear regression on a continuous target."""
+    st.divider()
+    section("📉", "REG", "Linear Regression — Simple & Multiple")
+    st.caption("Continuous target, its own train/test split. Simple regression uses one variable "
+               "(least-squares formulas), multiple regression all numeric variables (normal equations).")
+    numeric = [c for c in df.columns if is_numeric_dtype(df[c]) and not is_bool_dtype(df[c])]
+    targets = [c for c in numeric if df[c].nunique() > 2]
+    if not targets or len(numeric) < 2:
+        st.info("Linear regression needs a continuous target and at least one other numeric column.")
+        return
+
+    c1, c2, c3 = st.columns([2, 2, 1])
+    with c1:
+        target = st.selectbox("Regression target", targets, index=len(targets) - 1)
+    features = [c for c in numeric if c != target]
+    corr = df[features].corrwith(df[target]).abs().fillna(0)
+    with c2:
+        simple_feature = st.selectbox("Simple regression variable", features,
+                                      index=features.index(corr.idxmax()),
+                                      help="Default: the variable most correlated with the target")
+    with c3:
+        test_size = st.slider("Regression test %", 10, 50, 20) / 100
+
+    if st.button("Fit Regression"):
+        st.session_state.reg_results = None
+        data = df.dropna(subset=[target])
+        X, y = data[features], data[target]
+        n_nan = int(X.isnull().sum().sum())
+        if n_nan:
+            st.error(f"Feature columns contain **{n_nan}** missing values. "
+                     "Handle them in **Preprocessing → Cleaning** first.")
+            return
+        X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=test_size, random_state=42)
+        try:
+            res = fit_linear_regression(X_tr, y_tr, X_te, y_te, simple_feature=simple_feature)
+        except NotApplicableError as e:
+            st.error(str(e))
+            return
+        res["target"] = target
+        st.session_state.reg_results = res
+
+    if st.session_state.reg_results is not None:
+        render_regression_results(st.session_state.reg_results)
+
+
+def render_regression_results(res: dict):
+    target, simple, multi = res["target"], res["simple"], res["multiple"]
+    feat = simple["feature"]
+
+    st.markdown(f"**Regression metrics** — target `{target}`")
+    metrics_df = pd.DataFrame({
+        "Simple (test)": simple["metrics_test"], "Multiple (test)": multi["metrics_test"],
+        "Simple (train)": simple["metrics_train"], "Multiple (train)": multi["metrics_train"],
+    }).T
+    st.dataframe(metrics_df.style.format("{:.3f}"), width="stretch")
+
+    terms = " ".join(f"{c:+.3f}×{n}" for n, c in multi["coefficients"]["Coefficient"].items())
+    st.markdown(f"**Simple:** `{target} = {simple['slope']:.3f} × {feat} {simple['intercept']:+.3f}`")
+    st.markdown(f"**Multiple:** `{target} = {multi['intercept']:.3f} {terms}`")
+    st.caption(
+        f"Formulas vs scikit-learn: max gap {simple['sklearn_gap']:.1e} (simple), "
+        f"{multi['sklearn_gap']:.1e} (multiple). Pearson r({feat}, {target}) = "
+        f"{simple['pearson_r']:.3f} (p = {simple['pearson_p']:.1e}), r² = {simple['pearson_r'] ** 2:.3f}."
+    )
+
+    # simple regression line
+    fig, ax = make_chart_fig(figsize=(8, 4))
+    ax.scatter(res["x_simple_train"], res["y_train"], s=14, alpha=0.5, color=PALETTE[1], label="train")
+    ax.scatter(res["x_simple_test"], res["y_test"], s=18, alpha=0.8, marker="^", color=PALETTE[2], label="test")
+    xs = np.linspace(min(res["x_simple_train"].min(), res["x_simple_test"].min()),
+                     max(res["x_simple_train"].max(), res["x_simple_test"].max()), 100)
+    ax.plot(xs, simple["slope"] * xs + simple["intercept"], color=PALETTE[0], linewidth=2.5,
+            label=f"Y = {simple['slope']:.2f} X {simple['intercept']:+.2f}")
+    ax.set_xlabel(feat)
+    ax.set_ylabel(target)
+    ax.set_title(f"Simple linear regression: {target} vs {feat}", fontweight="bold")
+    ax.legend(fontsize=9)
+    ax.grid(True, linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+
+    # multiple regression coefficients
+    st.markdown("**Multiple regression coefficients** (sorted by |standardized coefficient|)")
+    table = multi["coefficients"]
+    st.dataframe(table.style.format({"Coefficient": "{:.4f}", "Standardized": "{:.4f}",
+                                     "Std. error": "{:.4f}", "t": "{:.3f}", "p-value": "{:.4f}"}),
+                 width="stretch")
+    fig, ax = make_chart_fig(figsize=(8, max(3, len(table) * 0.4)))
+    colors = [PALETTE[0] if v < 0 else PALETTE[1] for v in table["Standardized"]]
+    ax.barh(table.index, table["Standardized"], color=colors)
+    for pos, (val, sig) in enumerate(zip(table["Standardized"], table["Significant"])):
+        if sig:
+            ax.text(val, pos, " *", va="center", ha="left" if val >= 0 else "right", fontsize=14)
+    ax.axvline(0, color="#1E293B", linewidth=0.8)
+    ax.invert_yaxis()
+    ax.set_xlabel(f"Effect on {target} for +1 standard deviation")
+    ax.set_title("Standardized coefficients (* : p < 0.05)", fontweight="bold")
+    fig.tight_layout()
+    st.pyplot(fig)
+
+    # predicted vs actual
+    fig, axes = make_chart_fig(1, 2, figsize=(12, 4.5), sharex=True, sharey=True)
+    bounds = [res["y_test"].min(), res["y_test"].max()]
+    for ax, pred, title in zip(axes, [simple["pred_test"], multi["pred_test"]],
+                               [f"Simple ({feat})", f"Multiple ({len(table)} variables)"]):
+        ax.scatter(res["y_test"], pred, s=18, alpha=0.7, color=PALETTE[1])
+        ax.plot(bounds, bounds, color=PALETTE[0], linestyle="--", label="perfect prediction")
+        ax.set_title(title, fontweight="bold")
+        ax.set_xlabel(f"Actual {target}")
+        ax.legend(fontsize=9)
+        ax.grid(True, linestyle="--", alpha=0.4)
+    axes[0].set_ylabel(f"Predicted {target}")
+    fig.suptitle("Predicted vs actual (test set)", fontweight="bold")
+    fig.tight_layout()
+    st.pyplot(fig)
+
+    # classification view
+    clf = res["classification"]
+    st.markdown(f"**Classification view** — class 1 = {target} above the training median "
+                f"({clf['threshold']:.4g}), same threshold applied to predictions")
+    st.dataframe(pd.DataFrame(clf["metrics"]).T.style.format("{:.3f}"), width="stretch")
+    fig, axes = make_chart_fig(1, 2, figsize=(10, 4))
+    for ax, (name, cm) in zip(axes, clf["confusion"].items()):
+        sns.heatmap(cm, annot=True, fmt="d", cmap="Reds", ax=ax, cbar=False,
+                    xticklabels=["low", "high"], yticklabels=["low", "high"])
+        ax.set_title(name, fontweight="bold")
+        ax.set_xlabel("Predicted")
+        ax.set_ylabel("Actual")
+    fig.tight_layout()
+    st.pyplot(fig)
+
+    paired = res["paired"]
+    st.caption(
+        f"Paired tests on the same test rows: Wilcoxon on |errors| p = {paired['wilcoxon_p']:.4f}; "
+        f"exact McNemar p = {paired['mcnemar_p']:.4f} (only simple right: {paired['only_simple_right']}, "
+        f"only multiple right: {paired['only_multiple_right']})."
+    )
+
+
+def render_classification(df: pd.DataFrame):
     # ── Partitioning ──
     section("✂️", "01", "Dataset Partitioning")
     col_p1, col_p2 = st.columns([2, 1])
@@ -887,10 +1325,19 @@ with tab3:
     with col_p2:
         test_size = st.slider("Test set %", 10, 50, 20) / 100
 
-    # Detect target type immediately so the UI can react before the button is clicked
-    _y_raw       = df[target_col].dropna()
-    _ttype       = type_of_target(_y_raw)
-    _is_cont     = _ttype in ("continuous", "continuous-multioutput")
+    # Detect target type immediately so the UI can react before the button is clicked.
+    # A numeric column with many distinct values is treated as continuous even when
+    # every value is a whole number (e.g. 151.0, 75.0): type_of_target would call
+    # that "multiclass" and we would train on hundreds of one-row classes.
+    _y_raw = df[target_col].dropna()
+    if _y_raw.empty:
+        st.error(f"**'{target_col}'** has no values. Choose another target column.")
+        return
+    _is_num  = is_numeric_dtype(_y_raw) and not is_bool_dtype(_y_raw)
+    _is_cont = _is_num and (
+        type_of_target(_y_raw) in ("continuous", "continuous-multioutput")
+        or _y_raw.nunique() > MAX_CLASSES
+    )
 
     # Quick target summary
     _ti1, _ti2, _ti3 = st.columns(3)
@@ -915,8 +1362,21 @@ with tab3:
             _bin_cfg = {"n": _n_bins, "method": _bin_method, "labels": _label_style}
 
     if st.button("Split Dataset"):
-        _X = pd.get_dummies(df.drop(columns=[target_col]))
-        _y = df[target_col].copy()
+        # Rows without a label cannot be used for supervised learning.
+        _data = df.dropna(subset=[target_col])
+        _n_dropped = len(df) - len(_data)
+        _X = pd.get_dummies(_data.drop(columns=[target_col]))
+        _y = _data[target_col].copy()
+
+        _n_feat_nan = int(_X.isnull().sum().sum())
+        if _n_feat_nan:
+            st.error(
+                f"Feature columns contain **{_n_feat_nan}** missing values. "
+                "Handle them in **Preprocessing → Cleaning** before splitting."
+            )
+            return
+        if _n_dropped:
+            st.info(f"Ignored **{_n_dropped}** row(s) with a missing target value.")
 
         # Apply binning when needed
         if _bin_cfg is not None:
@@ -928,17 +1388,15 @@ with tab3:
                     _y = pd.cut(_y, bins=_nb, labels=False)
             except Exception as _e:
                 st.error(f"Binning failed: {_e}. Try fewer classes or a different strategy.")
-                st.stop()
+                return
 
             _actual = int(_y.nunique())
             if _actual < 2:
                 st.error("Binning produced fewer than 2 classes. Try fewer bins.")
-                st.stop()
+                return
 
             if "Text" in _bin_cfg["labels"]:
-                _pool = ["Very Low", "Low", "Medium", "High", "Very High",
-                         "Level 6", "Level 7", "Level 8", "Level 9", "Level 10"]
-                _y = _y.map({i: _pool[i] for i in range(_actual)})
+                _y = _y.map(dict(enumerate(bin_label_names(_actual))))
 
             _y = _y.astype(str)
             st.info(
@@ -948,15 +1406,17 @@ with tab3:
 
         if _y.nunique(dropna=True) < 2:
             st.error("Target column must have at least 2 distinct classes.")
-            st.stop()
+            return
 
-        _use_strat = _y.value_counts(dropna=False).min() >= 2
+        _use_strat = _y.value_counts().min() >= 2
         _X_tr, _X_te, _y_tr, _y_te = train_test_split(
             _X, _y, test_size=test_size, random_state=42,
             stratify=_y if _use_strat else None,
         )
         st.session_state.X_train = _X_tr
         st.session_state.X_test  = _X_te
+        # Features before one-hot encoding: C4.5 branches once per category.
+        st.session_state.X_raw   = _data.drop(columns=[target_col])
         st.session_state.y_train = _y_tr
         st.session_state.y_test  = _y_te
         st.session_state.comparison_df = None
@@ -964,53 +1424,47 @@ with tab3:
         st.success("Dataset split successfully.")
 
     # Always show split stats if they exist
-    if "X_train" in st.session_state and st.session_state.X_train is not None:
+    if st.session_state.X_train is not None:
         c1, c2, c3 = st.columns(3)
         c1.metric("Train samples", len(st.session_state.X_train))
         c2.metric("Test samples",  len(st.session_state.X_test))
         c3.metric("Features", st.session_state.X_train.shape[1])
     else:
         st.info("Configure partitioning and click **Split Dataset** to continue.")
-        st.stop()
+        return
 
     st.divider()
 
     # ── Model Comparison ──
     section("🏆", "02", "Model Comparison")
-    st.caption("Train all three classifiers at once and rank them by F1-Score.")
+    st.caption("Train every classifier at once and rank them by F1-Score.")
 
     if st.button("Compare All Models"):
         _X_tr = st.session_state.X_train
         _X_te = st.session_state.X_test
         _y_tr = st.session_state.y_train
         _y_te = st.session_state.y_test
-        _avg  = "weighted"
-        _lr_solver = "liblinear" if _y_tr.nunique() <= 2 else "lbfgs"
-        _clfs = {
-            "Logistic Regression": LogisticRegression(solver=_lr_solver, max_iter=500),
-            "Decision Tree":       DecisionTreeClassifier(random_state=42),
-            "Random Forest":       RandomForestClassifier(random_state=42),
-        }
-        _results = []
+        _results, _skipped = [], {}
         with st.spinner("Training all models…"):
-            for _name, _clf in _clfs.items():
-                _clf.fit(_X_tr, _y_tr)
-                _yp = _clf.predict(_X_te)
-                _results.append({
-                    "Model":     _name,
-                    "Accuracy":  accuracy_score(_y_te, _yp),
-                    "Precision": precision_score(_y_te, _yp, average=_avg, zero_division=0),
-                    "Recall":    recall_score(_y_te, _yp, average=_avg, zero_division=0),
-                    "F1-Score":  f1_score(_y_te, _yp, average=_avg, zero_division=0),
-                })
+            for _name in CLASSIFIERS:
+                try:
+                    _yp, _, _extras = train_classifier(_name, _X_tr, _y_tr, _X_te, _y_te, st.session_state.X_raw)
+                except NotApplicableError as _e:
+                    _skipped[_name] = str(_e)
+                    continue
+                _label = f"k-NN (k={_extras['best_k']})" if _name == "k-NN" else _name
+                _results.append({"Model": _label, **classification_metrics(_y_te, _yp)})
         _comp_df = (pd.DataFrame(_results)
                     .sort_values("F1-Score", ascending=False)
                     .reset_index(drop=True))
         st.session_state.comparison_df = _comp_df
+        st.session_state.comparison_skipped = _skipped
 
     if st.session_state.comparison_df is not None:
         _cdf  = st.session_state.comparison_df
         _best = _cdf.iloc[0]
+        for _name, _why in (st.session_state.comparison_skipped or {}).items():
+            st.warning(f"**{_name}** skipped: {_why}")
         _medals = ["🥇", "🥈", "🥉"]
 
         st.markdown(
@@ -1028,14 +1482,14 @@ with tab3:
         # Grouped bar chart
         _metrics_names = ["Accuracy", "Precision", "Recall", "F1-Score"]
         _x = np.arange(len(_metrics_names))
-        _w = 0.24
+        _w = 0.8 / len(_cdf)
         fig_cmp, ax_cmp = make_chart_fig(figsize=(9, 4.5))
         for _i, (_, _row) in enumerate(_cdf.iterrows()):
             _vals = [_row["Accuracy"], _row["Precision"], _row["Recall"], _row["F1-Score"]]
             _b = ax_cmp.bar(_x + _i * _w, _vals, _w - 0.02,
                             label=_row["Model"], color=PALETTE[_i % len(PALETTE)],
                             alpha=0.88, edgecolor="white", linewidth=0.8)
-        ax_cmp.set_xticks(_x + _w)
+        ax_cmp.set_xticks(_x + _w * (len(_cdf) - 1) / 2)
         ax_cmp.set_xticklabels(_metrics_names, fontsize=10)
         ax_cmp.set_ylabel("Score", fontsize=10)
         ax_cmp.set_ylim(0, 1.18)
@@ -1053,26 +1507,24 @@ with tab3:
     section("🤖", "03", "Single Model — Detailed Analysis")
     col_m1, _ = st.columns([1, 2])
     with col_m1:
-        model_type = st.selectbox("Model", ["Logistic Regression", "Decision Tree", "Random Forest"])
+        model_type = st.selectbox("Model", CLASSIFIERS)
 
     if st.button("Train & Evaluate"):
         _X_tr = st.session_state.X_train
         _X_te = st.session_state.X_test
         _y_tr = st.session_state.y_train
         _y_te = st.session_state.y_test
-        _lr_solver = "liblinear" if _y_tr.nunique() <= 2 else "lbfgs"
-        _clf_map = {
-            "Logistic Regression": LogisticRegression(solver=_lr_solver, max_iter=500),
-            "Decision Tree":       DecisionTreeClassifier(random_state=42),
-            "Random Forest":       RandomForestClassifier(random_state=42),
-        }
-        _clf = _clf_map[model_type]
-        with st.spinner(f"Training {model_type}…"):
-            _clf.fit(_X_tr, _y_tr)
-            _yp = _clf.predict(_X_te)
+        try:
+            with st.spinner(f"Training {model_type}…"):
+                _yp, _clf, _extras = train_classifier(model_type, _X_tr, _y_tr, _X_te, _y_te, st.session_state.X_raw)
+        except NotApplicableError as _e:
+            st.session_state.single_model_results = None
+            st.error(str(_e))
+            return
 
         _avg = "weighted"
         st.session_state.single_model_results = {
+            **_extras,
             "model_type":      model_type,
             "y_pred":          _yp.tolist(),
             "y_test":          _y_te.tolist(),
@@ -1098,9 +1550,20 @@ with tab3:
         e3.metric("Recall",    f"{_res['recall']:.2%}")
         e4.metric("F1-Score",  f"{_res['f1']:.2%}")
 
+        if "knn_sweep" in _res:
+            render_knn_sweep(_res["knn_sweep"], _res["best_k"])
+        if "nb_comparison" in _res:
+            render_nb_comparison(_res["nb_comparison"])
+        if "c45_stats" in _res:
+            render_c45(_res["c45_stats"], _res["c45_tree"])
+        if "mlp_info" in _res:
+            render_mlp(_res["mlp_info"], _res["mlp_proba"])
+        if "cart_stats" in _res:
+            render_cart(_res["cart_stats"], _res["cart_path"], _res["cart_tree"], _res["feat_names"])
+
         st.divider()
         section("🔲", "05", "Confusion Matrix")
-        _labels_cm = sorted(set(str(v) for v in _res["y_train"]))
+        _labels_cm = sorted({str(v) for v in _res["y_train"] + _res["y_test"] + _res["y_pred"]})
         _cm = confusion_matrix(
             [str(v) for v in _res["y_test"]],
             [str(v) for v in _res["y_pred"]],
@@ -1118,7 +1581,8 @@ with tab3:
         ax_cm.set_title(f"Confusion Matrix — {_res['model_type']}",
                         fontsize=13, fontweight="bold", pad=12)
         fig_cm.tight_layout()
-        st.pyplot(fig_cm)
+        # A fixed pixel width: stretched to the full page, a 2x2 matrix looked enormous.
+        st.pyplot(fig_cm, width=int(min(900, 260 + 110 * _sz)))
 
         if _res["feat_importances"] is not None:
             st.divider()
@@ -1138,3 +1602,49 @@ with tab3:
             ax_fi.grid(axis="x", linestyle="--", alpha=0.4)
             fig_fi.tight_layout()
             st.pyplot(fig_fi)
+
+
+# ── Render tabs ───────────────────────────────────────────────────────────────
+# Each tab is a function so an early `return` in one tab never stops the others
+# from rendering (st.stop() would halt the whole script).
+with tab1:
+    render_preprocessing()
+with tab2:
+    render_clustering()
+with tab3:
+    render_supervised()
+
+# ── Sidebar ───────────────────────────────────────────────────────────────────
+# Rendered last so the dataset stats reflect an upload made during this run.
+with st.sidebar:
+    st.markdown("## ⬡ DataMine Studio")
+    st.markdown("A reusable data analysis workbench for preprocessing, clustering, and classification.")
+    st.divider()
+
+    if st.session_state.processed_df is not None:
+        df_info = st.session_state.processed_df
+        st.markdown("### Dataset")
+        c1, c2 = st.columns(2)
+        c1.metric("Rows", f"{len(df_info):,}")
+        c2.metric("Cols", len(df_info.columns))
+        num_count = len(df_info.select_dtypes(include=np.number).columns)
+        missing = int(df_info.isnull().sum().sum())
+        c1.metric("Numeric", num_count)
+        c2.metric("Missing", missing)
+        st.divider()
+
+    st.markdown("### Algorithms available")
+    st.markdown("""
+- **Clustering**
+  K-Means · K-Medoids · AGNES
+  DIANA · DBSCAN · DENCLUE
+- **Classification**
+  Logistic Reg. · Decision Tree (unpruned)
+  Random Forest · k&#8209;NN
+  Gaussian NB · Multinomial NB
+  C4.5 · CART · MLP
+- **Regression**
+  Linear (simple · multiple)
+""")
+    st.divider()
+    st.caption("USTHB · Fouille de Données · 2025-2026")

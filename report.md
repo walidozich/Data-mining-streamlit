@@ -15,7 +15,9 @@
 4. [Volet 1 | Preprocessing](#4-volet-1--preprocessing)
 5. [Volet 2 | Clustering](#5-volet-2--clustering)
 6. [Volet 3 | Supervised Learning](#6-volet-3--supervised-learning)
-7. [File Structure](#10-file-structure)
+7. [Linear Regression](#7-linear-regression)
+8. [Testing & Verification](#8-testing--verification)
+9. [File Structure](#9-file-structure)
 
 ---
 
@@ -27,7 +29,7 @@
 |-------|---------|
 | Preprocessing | Import, explore, clean, normalise and visualise raw data |
 | Clustering | Apply unsupervised learning algorithms to discover natural groupings |
-| Supervised Learning | Train and evaluate classification models on labelled data |
+| Supervised Learning | Train and evaluate 9 classification models, plus simple and multiple linear regression |
 
 The application is designed to be **reusable** , any CSV dataset can be loaded and processed through all three stages without writing a single line of code. The interface is fully interactive: every parameter, algorithm choice, and visualisation is controlled through widgets.
 
@@ -44,7 +46,8 @@ The application is designed to be **reusable** , any CSV dataset can be loaded a
 | **Seaborn** | latest | High-level statistical chart wrappers (boxplot, heatmap, scatter) |
 | **scikit-learn** | latest | Clustering (KMeans, DBSCAN, AgglomerativeClustering), preprocessing scalers, classifiers, metrics, PCA |
 | **scikit-learn-extra** | latest | K-Medoids algorithm (not in standard sklearn) |
-| **SciPy** | latest | Hierarchical linkage computation and dendrogram rendering |
+| **SciPy** | latest | Hierarchical linkage, dendrograms, C4.5 pessimistic error bound, regression t-tests, Wilcoxon / McNemar tests |
+| **pytest** | latest (dev only) | Automated test suite (`requirements-dev.txt`) |
 
 All dependencies are listed in `requirements.txt` and can be installed with:
 
@@ -56,9 +59,16 @@ pip install -r requirements.txt
 
 ## 3. Architecture & Design Principles
 
-### 3.1 Single-file application
+### 3.1 Modules
 
-The entire application lives in one file: `app.py`. This was a deliberate choice for a university project , it keeps everything visible and traceable without navigating between modules.
+The user interface lives in `app.py`; the algorithms written by hand or ported from the TPs live in three modules with **no Streamlit dependency**, so each one can be tested directly:
+
+| File | Content |
+|------|---------|
+| `app.py` | Streamlit interface: the three tabs, charts, session state |
+| `clustering.py` | DIANA, DENCLUE, elbow knee detection |
+| `classifiers.py` | k-NN (TP1), C4.5 (TP3), CART pruning (TP3), MLP helpers (TP5) |
+| `regression.py` | Simple and multiple linear regression (TP4) |
 
 ### 3.2 Three-tab layout
 
@@ -69,7 +79,9 @@ App
 └── Tab 3 | Supervised Learning
 ```
 
-Each tab is an independent `with tab:` block in the code. Tabs share data through `st.session_state` | the global key-value store that Streamlit preserves between reruns.
+Each tab is rendered by its own function (`render_preprocessing`, `render_clustering`, `render_supervised`). Tabs share data through `st.session_state` | the global key-value store that Streamlit preserves between reruns.
+
+**Why functions:** Streamlit renders all three tabs in one script run. An early `st.stop()` inside one tab (for example "not enough numeric columns for clustering") used to halt the entire script, leaving the next tab blank. Inside a function, the same situation is a simple `return`: that tab stops, the others still render.
 
 ### 3.3 Data flow
 
@@ -102,6 +114,10 @@ if st.button("Run"):
 if st.session_state.my_result is not None:
     render(st.session_state.my_result)    # ← always visible
 ```
+
+### 3.5 Invalidating results when the data changes
+
+Stored results describe the data they were computed on. Every operation that replaces the working dataset (upload, drop rows, fill missing values, normalise) goes through a single function, `set_processed_df()`, which also clears every derived result: elbow curve, clustering labels, comparisons, train/test split, trained models and regression results. Without it, dropping rows after clustering left labels for 136 rows next to a dataset of 130 rows, and the next chart crashed.
 
 ---
 
@@ -324,26 +340,27 @@ The "closeness" between clusters depends on the **linkage method**:
 
 **Family:** Hierarchical , top-down
 
-**How it works:**
+**How it works (Kaufman & Rousseeuw, 1990):**
 1. Start with all points in one single cluster
-2. Find the cluster with the largest **diameter** (maximum pairwise distance between any two points in the cluster)
-3. Split that cluster into two using K-Means with k=2
-4. Repeat steps 2–3 until the desired number of clusters k is reached
+2. Choose the cluster with the largest **diameter** (maximum pairwise distance between two of its points)
+3. Inside it, the point with the highest **average dissimilarity** to the others starts a **splinter group**
+4. For every remaining point compute `gain = (average distance to the rest) - (average distance to the splinter group)`; move the point with the largest positive gain to the splinter group, and repeat until no gain is positive
+5. The splinter group and the rest become two clusters; repeat from step 2 until k clusters exist
 
 **Parameter:** `k`
 
 **Implementation:** Custom , implemented from scratch in `diana_clustering()` because DIANA is not available in any standard Python library.
 
 ```python
-def diana_clustering(X, n_clusters):
-    clusters = [list(range(len(X)))]  # start: everyone in one cluster
-    while len(clusters) < n_clusters:
-        # find most heterogeneous cluster by diameter
-        best_idx = argmax(pairwise_distances(cluster).max() for each cluster)
-        # split it using KMeans(k=2)
-        ...
-    return labels
+splinter[argmax(avg_dissimilarity)] = True          # seed the splinter group
+while rest has more than one point:
+    gain = avg_dist_to_rest - avg_dist_to_splinter  # for each remaining point
+    if gain.max() <= 0:
+        break
+    splinter[argmax(gain)] = True                   # move the best point
 ```
+
+**Correction made during the project:** an earlier version split the chosen cluster with K-Means (k=2). That is *bisecting K-Means*, not DIANA, and it depends on row order. The current version follows the splinter-group procedure; a hand-worked test on `[0, 5, 6, 10, 12, 17]` checks it: 17 seeds the splinter group (average dissimilarity 10.4), 12 then 10 join it (gains +1.75 and +1.83), giving `{0, 5, 6} | {10, 12, 17}`, whereas bisecting K-Means isolated 0.
 
 **Why DIANA is the dual of AGNES:** AGNES builds the hierarchy upward (merge), DIANA builds it downward (split). Theoretically, DIANA makes globally better initial splits because it considers the entire dataset when deciding what to divide, whereas AGNES can make locally good but globally suboptimal merges.
 
@@ -410,7 +427,9 @@ def diana_clustering(X, n_clusters):
 
 **What to look for:** As k increases, inertia always decreases (more clusters = points closer to their centroid). But the decrease gets smaller and smaller. The "elbow" , the point where the curve bends most sharply , is the optimal k. After this point, adding more clusters gives diminishing returns.
 
-**Implementation note:** Results are stored in `st.session_state.elbow_distortions` so the curve remains visible after clicking "Run Clustering."
+**Automatic knee detection:** the curve is computed as soon as the Clustering tab opens. The suggested k is the point of the curve farthest (perpendicular distance) from the straight line joining its first and last points. It becomes the default value of every k slider, and is shown on the chart.
+
+**Implementation note:** Results are stored in `st.session_state` and recomputed only when the data changes.
 
 ---
 
@@ -456,10 +475,12 @@ Supervised learning differs from clustering in one fundamental way: **the target
 
 ### 6.1 Target Column Detection & Continuous Target Handling
 
-Before splitting, the application analyses the selected target column using `sklearn.utils.multiclass.type_of_target()`:
+Before splitting, the application analyses the selected target column:
 
-- If the target is **discrete** (integer classes, string labels) → proceed directly
-- If the target is **continuous** (float column with many unique values, e.g. popularity, price, revenue) → classification is impossible without discretisation
+- **Text or few distinct values** (string labels, integer classes) → proceed directly
+- **Numeric with more than 20 distinct values**, or detected as continuous by `sklearn.utils.multiclass.type_of_target()` → treated as continuous and discretised
+
+**Why the 20-value rule:** `type_of_target` calls a float column whose values are all whole numbers (151.0, 75.0, ...) "multiclass". On the Diabetes dataset this silently produced 214 classes of one or two rows each, and every model scored 0 % accuracy. Counting distinct values catches these columns.
 
 **Why this check matters:** A continuous column fed to a classifier produces the error `ValueError: Unknown label type: continuous`. The application detects this before the split and offers an automatic discretisation panel.
 
@@ -473,7 +494,7 @@ The continuous variable is divided into `n` discrete bins, converting it into a 
 | **Equal width** | `pd.cut` , each bin covers the same value range | Uniform distributions |
 
 Label styles:
-- **Text** , `Very Low`, `Low`, `Medium`, `High`, `Very High` (up to 5 bins)
+- **Text** , ordered names chosen for the number of bins: `Low / High` (2), `Low / Medium / High` (3), `Low / Medium / High / Very High` (4), `Very Low … Very High` (5), `Level 1 … Level n` beyond
 - **Numeric** , `0`, `1`, `2`, ... (any number of bins)
 
 **Example:** A `popularity` column with 9,409 unique float values can become a 3-class target: `Low` (0–33rd percentile), `Medium` (33rd–67th), `High` (67th–100th).
@@ -491,6 +512,8 @@ Label styles:
 **Stratification condition:** Applied only when every class has at least 2 examples (required by the stratification algorithm).
 
 The user controls the test set percentage (10%–50%) via a slider. The default is 80%/20% train/test split.
+
+**Missing values:** rows whose target is missing are ignored (they cannot be learnt from) and the number of ignored rows is shown. Missing values in the feature columns stop the split with a message pointing to the Cleaning section, rather than crashing inside a model.
 
 After splitting, the application displays three persistent metrics: number of training samples, number of test samples, and number of features.
 
@@ -511,7 +534,7 @@ Before training, all feature columns (everything except the target) pass through
 
 ### 6.4 Model Comparison
 
-The "Compare All Models" button trains all three classifiers on the same train/test split simultaneously and ranks them by F1-Score descending.
+The "Compare All Models" button trains all nine classifiers on the same train/test split and ranks them by F1-Score descending. A model that cannot be applied to the data (Multinomial NB with negative features) is skipped with an explanation instead of failing the whole comparison.
 
 Results are displayed as:
 1. A ranked table with 🥇🥈🥉 medals and all four metrics as percentages
@@ -539,11 +562,11 @@ This automatic selection was added after encountering `ValueError: The 'liblinea
 
 ---
 
-### 6.6 Classifier 2 | Decision Tree
+### 6.6 Classifier 2 | Decision Tree (unpruned)
 
 **How it works:** Builds a tree of yes/no questions about feature values. Each internal node asks a question (e.g. `budget > 50,000,000?`), each branch is an answer, and each leaf is a predicted class. The tree is built greedily , at each step, it picks the split that maximises information gain (reduces entropy / impurity the most).
 
-**Implementation:** `sklearn.tree.DecisionTreeClassifier`
+**Implementation:** `sklearn.tree.DecisionTreeClassifier` with default settings, i.e. a fully grown Gini tree. It is labelled *unpruned* in the interface to distinguish it from CART (section 6.11), which is the same tree pruned by cost complexity.
 
 **Strengths:** Completely interpretable , the tree can be visualised and explained in plain language. No feature scaling required. Handles non-linear relationships.  
 **Weaknesses:** Prone to **overfitting** , a deep tree will memorise the training data and fail on new data. Single trees can be unstable (small changes in data lead to very different trees).
@@ -563,7 +586,75 @@ This automatic selection was added after encountering `ValueError: The 'liblinea
 
 ---
 
-### 6.8 Evaluation Metrics
+### 6.8 Classifier 4 | k-NN (TP1, hand-written)
+
+**How it works:** a test point receives the majority class among its `k` nearest training points (Euclidean distance). On a tie, the class of the nearest neighbour among the tied classes wins.
+
+**Implementation:** `KNNClassifier` in `classifiers.py`, ported from TP1:
+- z-score normalisation whose mean and standard deviation are learnt **on the training set only**, then applied to the test set (no information leaks from the test set)
+- distances computed as `|a|² + |b|² - 2a·b` instead of building the full difference tensor, so memory stays proportional to `n_test × n_train`
+
+**Choice of k:** k = 1..10 are all evaluated; the chosen k has the highest precision (smallest k on ties), as in TP1. The detailed view shows the four metrics for every k. As in the TP, k is chosen on the test set, which makes the reported score slightly optimistic.
+
+**Verification:** on the Pima diabetes split of TP1, the port and the notebook give identical predictions for every k (distances agree to 1.8e-14).
+
+---
+
+### 6.9 Classifiers 5-6 | Gaussian and Multinomial Naive Bayes (TP2/3)
+
+**How it works:** Bayes' rule with the "naive" assumption that features are independent given the class.
+- **GaussianNB** models each feature as a normal distribution per class
+- **MultinomialNB** models counts / frequencies and therefore requires **non-negative** features
+
+**Implementation:** `sklearn.naive_bayes`. Selecting either shows both side by side on the same split (TP section 6). If a feature is negative (for example after Standardization), Multinomial NB is not applied: the interface explains why and suggests Min-Max scaling.
+
+**Verification:** with the TP split (20 %, `random_state=42`, stratified) on Pima diabetes, the application reproduces the TP accuracies: 0.708 (Gaussian) and 0.565 (Multinomial).
+
+---
+
+### 6.10 Classifier 7 | C4.5 (TP3, hand-written)
+
+**How it works (Quinlan):**
+- **Split criterion:** gain ratio = information gain / split information, compared only among candidate splits whose gain is at least the average gain (avoids favouring splits with tiny split information)
+- **Numeric attributes:** binary split at the midpoint of two consecutive values
+- **Categorical attributes:** one branch per value; an unseen value at prediction time falls back to the node's majority class
+- **Pessimistic pruning:** bottom-up, a subtree is replaced by a leaf when the leaf's estimated errors are not worse. Estimated errors use the Clopper-Pearson upper bound with confidence factor 0.25: `N × Beta⁻¹(1 - CF; E + 1, N - E)`
+
+**Implementation:** `C45Classifier` in `classifiers.py`. Categorical columns are given to C4.5 *before* one-hot encoding, so it keeps its multi-way branches. The threshold search sorts each column once and uses cumulative class counts instead of filtering the data for every candidate threshold.
+
+**Detailed view:** pruned vs unpruned (leaves, depth, train and test accuracy) and the drawing of the pruned tree; trees with more than 30 leaves are shown as text rules.
+
+**Verification:** compared with the TP3 notebook's own `ArbreC45`, the port builds identical trees with identical predictions, pruned and unpruned, on the TP iris file (4 leaves, depth 3) and on Pima diabetes (66 leaves after pruning), about 40 times faster (0.15 s vs 6.2 s).
+
+---
+
+### 6.11 Classifier 8 | CART (TP3)
+
+**How it works:** a binary tree split on the **Gini index**, then simplified by **cost-complexity pruning**: each subtree's cost is its error plus `α × (number of leaves)`; larger α gives smaller trees.
+
+**Choice of α:** candidate values come from `cost_complexity_pruning_path` on the training set; each is scored by stratified 6-fold cross-validation **on the training set only**; the best mean accuracy wins, and on ties the largest α (simplest tree). If a class has fewer than 6 training rows the number of folds is reduced accordingly.
+
+**Detailed view:** chosen α, unpruned vs pruned statistics, CV accuracy per α, and the drawing of the pruned tree (`plot_tree`).
+
+**Verification:** same α, same tree and same predictions as the TP3 cells on the TP iris file (α = 0.0256, 3 leaves) and on Pima diabetes (α = 0.0076, 6 leaves). In the application on Pima diabetes, pruning reduced the tree from 115 leaves to 4, at the cost of a few points of test accuracy.
+
+---
+
+### 6.12 Classifier 9 | MLP, Multilayer Perceptron (TP5)
+
+**How it works:** a feed-forward neural network: input layer → hidden layers of 16 then 8 ReLU neurons → output layer (one sigmoid neuron for two classes, softmax otherwise), trained by back-propagation on the cross-entropy loss.
+
+**Implementation:** a scikit-learn pipeline `StandardScaler → MLPClassifier((16, 8), relu, max_iter=1800)`. Because the scaler is inside the pipeline, it only learns from the data the pipeline is fitted on.
+
+**Detailed view:** layer sizes, iterations used, final loss, whether training converged (the convergence warning is captured), the loss curve, and predicted probabilities for the first test rows.
+
+**Hyperparameter study (on demand):** one parameter varied at a time, 18 configurations in total (architecture, activation, regularisation α, learning rate), each scored by stratified 7-fold CV on the training set and then on the test set. A progress bar shows the configuration being trained, since the study takes up to about a minute.
+
+**Verification:** on the TP5 Breast Cancer split (`random_state=2026`, 28 % test), the application reproduces the TP: convergence in 357 / 1800 iterations, final loss 0.024, accuracy 0.969, precision 0.966, recall 0.950, F1 0.958.
+
+---
+
+### 6.13 Evaluation Metrics
 
 All metrics use `average='weighted'` for multiclass problems , each class's metric is weighted by its proportion in the test set.
 
@@ -593,7 +684,7 @@ The harmonic mean of Precision and Recall. A single balanced metric that account
 
 ---
 
-### 6.9 Confusion Matrix
+### 6.14 Confusion Matrix
 
 A table showing exactly what the model predicted vs. what the true label was, for every combination of classes.
 
@@ -606,9 +697,9 @@ Displayed as a heatmap using Seaborn with the `Reds` colormap , darker red means
 
 ---
 
-### 6.10 Feature Importance
+### 6.15 Feature Importance
 
-Available for **Decision Tree** and **Random Forest** only (Logistic Regression uses coefficient magnitudes instead, which is not displayed here).
+Available for the scikit-learn trees (**Decision Tree**, **Random Forest**, **CART**) (Logistic Regression uses coefficient magnitudes instead, which is not displayed here).
 
 **What it measures:** Each feature's importance is proportional to how much it reduced impurity across all the splits that used that feature, averaged over all trees (for Random Forest).
 
@@ -618,15 +709,68 @@ Displayed as a horizontal bar chart of the top 20 features, sorted by importance
 
 ---
 
-## 7. File Structure
+## 7. Linear Regression
+
+Linear regression predicts a **continuous** target, so it has its own section at the bottom of the Supervised tab, with its own target, its own train/test split and its own metrics. It does not need the classification split.
+
+### 7.1 Simple linear regression
+
+One explanatory variable `X` and the line `Y = aX + b`, fitted by least squares:
+
+$$a = \frac{\sum (x_i - \bar x)(y_i - \bar y)}{\sum (x_i - \bar x)^2}, \qquad b = \bar y - a \bar x$$
+
+The variable defaults to the one most correlated with the target. The coefficients are computed with these formulas and checked against `LinearRegression` (the gap is displayed, around 1e-14). The Pearson correlation and its p-value are shown.
+
+### 7.2 Multiple linear regression
+
+All numeric columns are used: `Y = b₀ + b₁X₁ + … + bₙXₙ`, solved with the **normal equations** `(XᵀX) b = Xᵀy` and again checked against scikit-learn.
+
+For each coefficient the table gives its value, the **standardized coefficient** (same model on centred-reduced variables, so effects are comparable), the standard error `√(s² · [(XᵀX)⁻¹]ⱼⱼ)`, the t statistic and the two-sided p-value (Student distribution with `N - p` degrees of freedom). Coefficients are sorted by absolute standardized value and those with p < 0.05 are marked significant.
+
+If two columns are perfectly collinear, or there are fewer rows than coefficients, the normal equations have no unique solution: the application explains this instead of returning meaningless numbers.
+
+### 7.3 Evaluation
+
+- **R²** = 1 - Σ(yᵢ - ŷᵢ)² / Σ(yᵢ - ȳ)² , share of variance explained (1 perfect, 0 = predicting the mean)
+- **MAE** and **RMSE** , average error in the target's own unit; RMSE penalises large errors more
+
+Both models are reported on the training and the test set, with predicted-vs-actual plots.
+
+**Classification view:** as in TP4, the target is split at the **training median** (class 1 = above it) and the same threshold is applied to predictions, giving accuracy, precision, recall, F1 and a confusion matrix for each model. The two models are compared on the same test rows with a Wilcoxon test on absolute errors and an exact McNemar test on the classes.
+
+**Verification:** with the TP4 split (Diabetes dataset, `random_state=1957`, 27 % test) the application reproduces the TP conclusion: `progression = 10.38 × bmi - 119.38`, test R² = 0.374, RMSE = 60.5.
+
+---
+
+## 8. Testing & Verification
+
+The project has an automated test suite (`python3 -m pytest -q`, 82 tests):
+
+| Kind | What is checked |
+|------|-----------------|
+| **Unit tests** | each hand-written algorithm against hand-computed examples: Euclidean distances and k-NN ties, entropy, gain ratio and the pessimistic error bound for C4.5, the DIANA splinter procedure, least-squares coefficients and standard errors |
+| **Reproduction tests** | published TP results reproduced exactly (TP4 regression coefficients and metrics) |
+| **End-to-end tests** | Streamlit's `AppTest` runs the whole application: each algorithm from button click to displayed metrics, and the bugs found during the project (continuous targets, missing values, stale results after a data change, tab isolation) |
+
+Each TP port was also compared with the original notebook code on the TP datasets (sections 6.8 to 6.12 and 7.3).
+
+---
+
+## 9. File Structure
 
 ```
 Projet/
-├── app.py                    # Main application (all logic and UI)
+├── app.py                    # Streamlit interface (three tabs)
+├── clustering.py             # DIANA, DENCLUE, elbow knee detection
+├── classifiers.py            # k-NN, C4.5, CART, MLP (TP ports)
+├── regression.py             # Simple and multiple linear regression (TP4)
+├── tests/                    # pytest suite (unit + end-to-end)
 ├── requirements.txt          # Python dependencies
+├── requirements-dev.txt      # Test dependency (pytest)
 ├── .streamlit/
 │   └── config.toml           # Streamlit theme configuration
-├── report.md                 # This report
+├── README.md / SETUP.md      # Overview and setup guide
+├── report.md / report.pdf    # This report
 └── .gitignore                # Git exclusion rules
 ```
 

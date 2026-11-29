@@ -10,7 +10,7 @@ Setup and run instructions: see [SETUP.md](SETUP.md). The full written report is
 |---|---|
 | **Preprocessing** | CSV import, descriptive statistics, data types, missing-value handling (drop / mean / median / mode), Min-Max or Z-score normalisation, boxplot, scatter, histogram, correlation heatmap |
 | **Clustering** | K-Means, K-Medoids, AGNES, DIANA, DBSCAN, DENCLUE; elbow curve with automatic knee detection, silhouette score, dendrogram, PCA projection, side-by-side comparison of all six |
-| **Supervised Learning** | 10 classifiers ranked on one split, a detailed view per model (metrics, confusion matrix, model-specific diagnostics), and simple + multiple linear regression |
+| **Supervised Learning** | 9 classifiers ranked on one split, a detailed view per model (metrics, confusion matrix, model-specific diagnostics), and simple + multiple linear regression |
 
 ### Classifiers
 

@@ -53,3 +53,11 @@ desktop.ini
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local project / agent files (never committed)
+plan.md
+spec.md
+.claude/
+CLAUDE.md
+credentials.md
+.env

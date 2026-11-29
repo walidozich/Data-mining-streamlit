@@ -1581,7 +1581,8 @@ def render_classification(df: pd.DataFrame):
         ax_cm.set_title(f"Confusion Matrix — {_res['model_type']}",
                         fontsize=13, fontweight="bold", pad=12)
         fig_cm.tight_layout()
-        st.pyplot(fig_cm)
+        # A fixed pixel width: stretched to the full page, a 2x2 matrix looked enormous.
+        st.pyplot(fig_cm, width=int(min(900, 260 + 110 * _sz)))
 
         if _res["feat_importances"] is not None:
             st.divider()

@@ -192,6 +192,54 @@ def test_mlp_included_in_model_comparison(iris_df):
     assert "MLP" in set(at.session_state["comparison_df"]["Model"])
 
 
+# ── Linear regression (TP4) ───────────────────────────────────────────────────
+
+
+@pytest.fixture
+def diabetes_df():
+    from sklearn.datasets import load_diabetes
+
+    return load_diabetes(as_frame=True, scaled=False).frame
+
+
+def test_regression_available_without_classification_split(diabetes_df):
+    at = start_app(diabetes_df)
+    assert at.session_state["X_train"] is None  # no classification split made
+    selectbox(at, "Regression target").select("target").run()
+    button(at, "Fit Regression").click().run()
+    assert_no_exception(at)
+    res = at.session_state["reg_results"]
+    assert res["multiple"]["metrics_test"]["R²"] > 0.3
+    assert (
+        res["simple"]["feature"] == "bmi"
+    )  # default: feature most correlated with target
+
+
+def test_regression_target_choices_are_numeric_only(iris_df):
+    at = start_app(iris_df)
+    assert "species" not in selectbox(at, "Regression target").options
+
+
+def test_regression_with_missing_features_asks_to_clean(diabetes_df):
+    df = diabetes_df.copy()
+    df.loc[[1, 2, 3], "bp"] = np.nan
+    at = start_app(df)
+    selectbox(at, "Regression target").select("target").run()
+    button(at, "Fit Regression").click().run()
+    assert_no_exception(at)
+    assert at.session_state["reg_results"] is None
+    assert any("Cleaning" in e.value for e in at.error)
+
+
+def test_regression_results_cleared_when_data_changes(diabetes_df):
+    at = start_app(diabetes_df)
+    selectbox(at, "Regression target").select("target").run()
+    button(at, "Fit Regression").click().run()
+    assert at.session_state["reg_results"] is not None
+    button(at, "Apply Normalisation").click().run()
+    assert at.session_state["reg_results"] is None
+
+
 # ── Bug: missing values in the target crashed Split Dataset ───────────────────
 
 

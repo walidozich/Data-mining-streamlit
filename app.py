@@ -30,6 +30,7 @@ from classifiers import (
     C45Classifier, KNNClassifier, NotApplicableError, best_k, fit_cart_ccp, fit_mlp, mlp_param_study,
 )
 from clustering import denclue_clustering, diana_clustering, find_elbow_k
+from regression import fit_linear_regression
 
 warnings.filterwarnings("ignore")
 
@@ -295,6 +296,7 @@ for key in (
     # supervised
     "X_train", "X_test", "y_train", "y_test", "X_raw",
     "comparison_df", "comparison_skipped", "single_model_results", "mlp_study",
+    "reg_results",
 ):
     if key not in st.session_state:
         st.session_state[key] = None
@@ -307,6 +309,7 @@ DERIVED_KEYS = (
     "compare_results", "compare_comp2d", "compare_X_hash",
     "X_train", "X_test", "y_train", "y_test", "X_raw",
     "comparison_df", "comparison_skipped", "single_model_results", "mlp_study",
+    "reg_results",
 )
 
 
@@ -1167,9 +1170,153 @@ def render_supervised():
     if st.session_state.processed_df is None:
         st.info("Load and preprocess data in the **Preprocessing** tab first.")
         return
+    # Classification returns early until a split exists; regression has its own
+    # target and split, so it is rendered independently.
+    render_classification(st.session_state.processed_df)
+    render_regression(st.session_state.processed_df)
 
-    df = st.session_state.processed_df
 
+def render_regression(df: pd.DataFrame):
+    """TP4: simple and multiple linear regression on a continuous target."""
+    st.divider()
+    section("📉", "REG", "Linear Regression — Simple & Multiple")
+    st.caption("Continuous target, its own train/test split. Simple regression uses one variable "
+               "(least-squares formulas), multiple regression all numeric variables (normal equations).")
+    numeric = [c for c in df.columns if is_numeric_dtype(df[c]) and not is_bool_dtype(df[c])]
+    targets = [c for c in numeric if df[c].nunique() > 2]
+    if not targets or len(numeric) < 2:
+        st.info("Linear regression needs a continuous target and at least one other numeric column.")
+        return
+
+    c1, c2, c3 = st.columns([2, 2, 1])
+    with c1:
+        target = st.selectbox("Regression target", targets, index=len(targets) - 1)
+    features = [c for c in numeric if c != target]
+    corr = df[features].corrwith(df[target]).abs().fillna(0)
+    with c2:
+        simple_feature = st.selectbox("Simple regression variable", features,
+                                      index=features.index(corr.idxmax()),
+                                      help="Default: the variable most correlated with the target")
+    with c3:
+        test_size = st.slider("Regression test %", 10, 50, 20) / 100
+
+    if st.button("Fit Regression"):
+        st.session_state.reg_results = None
+        data = df.dropna(subset=[target])
+        X, y = data[features], data[target]
+        n_nan = int(X.isnull().sum().sum())
+        if n_nan:
+            st.error(f"Feature columns contain **{n_nan}** missing values. "
+                     "Handle them in **Preprocessing → Cleaning** first.")
+            return
+        X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=test_size, random_state=42)
+        try:
+            res = fit_linear_regression(X_tr, y_tr, X_te, y_te, simple_feature=simple_feature)
+        except NotApplicableError as e:
+            st.error(str(e))
+            return
+        res["target"] = target
+        st.session_state.reg_results = res
+
+    if st.session_state.reg_results is not None:
+        render_regression_results(st.session_state.reg_results)
+
+
+def render_regression_results(res: dict):
+    target, simple, multi = res["target"], res["simple"], res["multiple"]
+    feat = simple["feature"]
+
+    st.markdown(f"**Regression metrics** — target `{target}`")
+    metrics_df = pd.DataFrame({
+        "Simple (test)": simple["metrics_test"], "Multiple (test)": multi["metrics_test"],
+        "Simple (train)": simple["metrics_train"], "Multiple (train)": multi["metrics_train"],
+    }).T
+    st.dataframe(metrics_df.style.format("{:.3f}"), width="stretch")
+
+    terms = " ".join(f"{c:+.3f}×{n}" for n, c in multi["coefficients"]["Coefficient"].items())
+    st.markdown(f"**Simple:** `{target} = {simple['slope']:.3f} × {feat} {simple['intercept']:+.3f}`")
+    st.markdown(f"**Multiple:** `{target} = {multi['intercept']:.3f} {terms}`")
+    st.caption(
+        f"Formulas vs scikit-learn: max gap {simple['sklearn_gap']:.1e} (simple), "
+        f"{multi['sklearn_gap']:.1e} (multiple). Pearson r({feat}, {target}) = "
+        f"{simple['pearson_r']:.3f} (p = {simple['pearson_p']:.1e}), r² = {simple['pearson_r'] ** 2:.3f}."
+    )
+
+    # simple regression line
+    fig, ax = make_chart_fig(figsize=(8, 4))
+    ax.scatter(res["x_simple_train"], res["y_train"], s=14, alpha=0.5, color=PALETTE[1], label="train")
+    ax.scatter(res["x_simple_test"], res["y_test"], s=18, alpha=0.8, marker="^", color=PALETTE[2], label="test")
+    xs = np.linspace(min(res["x_simple_train"].min(), res["x_simple_test"].min()),
+                     max(res["x_simple_train"].max(), res["x_simple_test"].max()), 100)
+    ax.plot(xs, simple["slope"] * xs + simple["intercept"], color=PALETTE[0], linewidth=2.5,
+            label=f"Y = {simple['slope']:.2f} X {simple['intercept']:+.2f}")
+    ax.set_xlabel(feat)
+    ax.set_ylabel(target)
+    ax.set_title(f"Simple linear regression: {target} vs {feat}", fontweight="bold")
+    ax.legend(fontsize=9)
+    ax.grid(True, linestyle="--", alpha=0.4)
+    fig.tight_layout()
+    st.pyplot(fig)
+
+    # multiple regression coefficients
+    st.markdown("**Multiple regression coefficients** (sorted by |standardized coefficient|)")
+    table = multi["coefficients"]
+    st.dataframe(table.style.format({"Coefficient": "{:.4f}", "Standardized": "{:.4f}",
+                                     "Std. error": "{:.4f}", "t": "{:.3f}", "p-value": "{:.4f}"}),
+                 width="stretch")
+    fig, ax = make_chart_fig(figsize=(8, max(3, len(table) * 0.4)))
+    colors = [PALETTE[0] if v < 0 else PALETTE[1] for v in table["Standardized"]]
+    ax.barh(table.index, table["Standardized"], color=colors)
+    for pos, (val, sig) in enumerate(zip(table["Standardized"], table["Significant"])):
+        if sig:
+            ax.text(val, pos, " *", va="center", ha="left" if val >= 0 else "right", fontsize=14)
+    ax.axvline(0, color="#1E293B", linewidth=0.8)
+    ax.invert_yaxis()
+    ax.set_xlabel(f"Effect on {target} for +1 standard deviation")
+    ax.set_title("Standardized coefficients (* : p < 0.05)", fontweight="bold")
+    fig.tight_layout()
+    st.pyplot(fig)
+
+    # predicted vs actual
+    fig, axes = make_chart_fig(1, 2, figsize=(12, 4.5), sharex=True, sharey=True)
+    bounds = [res["y_test"].min(), res["y_test"].max()]
+    for ax, pred, title in zip(axes, [simple["pred_test"], multi["pred_test"]],
+                               [f"Simple ({feat})", f"Multiple ({len(table)} variables)"]):
+        ax.scatter(res["y_test"], pred, s=18, alpha=0.7, color=PALETTE[1])
+        ax.plot(bounds, bounds, color=PALETTE[0], linestyle="--", label="perfect prediction")
+        ax.set_title(title, fontweight="bold")
+        ax.set_xlabel(f"Actual {target}")
+        ax.legend(fontsize=9)
+        ax.grid(True, linestyle="--", alpha=0.4)
+    axes[0].set_ylabel(f"Predicted {target}")
+    fig.suptitle("Predicted vs actual (test set)", fontweight="bold")
+    fig.tight_layout()
+    st.pyplot(fig)
+
+    # classification view
+    clf = res["classification"]
+    st.markdown(f"**Classification view** — class 1 = {target} above the training median "
+                f"({clf['threshold']:.4g}), same threshold applied to predictions")
+    st.dataframe(pd.DataFrame(clf["metrics"]).T.style.format("{:.3f}"), width="stretch")
+    fig, axes = make_chart_fig(1, 2, figsize=(10, 4))
+    for ax, (name, cm) in zip(axes, clf["confusion"].items()):
+        sns.heatmap(cm, annot=True, fmt="d", cmap="Reds", ax=ax, cbar=False,
+                    xticklabels=["low", "high"], yticklabels=["low", "high"])
+        ax.set_title(name, fontweight="bold")
+        ax.set_xlabel("Predicted")
+        ax.set_ylabel("Actual")
+    fig.tight_layout()
+    st.pyplot(fig)
+
+    paired = res["paired"]
+    st.caption(
+        f"Paired tests on the same test rows: Wilcoxon on |errors| p = {paired['wilcoxon_p']:.4f}; "
+        f"exact McNemar p = {paired['mcnemar_p']:.4f} (only simple right: {paired['only_simple_right']}, "
+        f"only multiple right: {paired['only_multiple_right']})."
+    )
+
+
+def render_classification(df: pd.DataFrame):
     # ── Partitioning ──
     section("✂️", "01", "Dataset Partitioning")
     col_p1, col_p2 = st.columns([2, 1])
@@ -1495,6 +1642,8 @@ with st.sidebar:
   Random Forest · k&#8209;NN
   Gaussian NB · Multinomial NB
   C4.5 · CART · MLP
+- **Regression**
+  Linear (simple · multiple)
 """)
     st.divider()
     st.caption("USTHB · Fouille de Données · 2025-2026")

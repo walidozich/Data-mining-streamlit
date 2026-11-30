@@ -37,6 +37,7 @@ from classifiers import (
     fit_mlp,
     mlp_param_study,
 )
+from dataio import read_dataset
 from clustering import denclue_clustering, diana_clustering, find_elbow_k
 from regression import fit_linear_regression
 
@@ -273,7 +274,7 @@ st.markdown(
     '<h1 style="font-size:1.9rem;font-weight:800;color:#1C1917;margin-bottom:0">'
     '<span style="color:#9B1C1C">⬡</span> DataMine Studio</h1>'
     '<p style="color:#78716C;margin:2px 0 12px 0">'
-    "Preprocessing, clustering, classification and regression on any CSV</p>",
+    "Preprocessing, clustering, classification and regression on any CSV or ARFF file</p>",
     unsafe_allow_html=True,
 )
 
@@ -779,24 +780,33 @@ def render_preprocessing():
         st.toast(st.session_state.pop("_toast"), icon=":material/check_circle:")
 
     # ── Import ──
-    section("CSV", "Data Import")
+    section("FILE", "Data Import")
     uploaded_file = st.file_uploader(
-        "Upload a CSV file", type="csv", label_visibility="collapsed"
+        "Upload a CSV or ARFF file",
+        type=["csv", "arff"],
+        label_visibility="collapsed",
     )
     if uploaded_file is not None:
         # Streamlit returns the file object on every rerun while it's loaded.
         # We only re-read when the file actually changes (different name or size).
         _file_id = (uploaded_file.name, uploaded_file.size)
         if _file_id != st.session_state._last_file_id:
-            st.session_state._last_file_id = _file_id
-            st.session_state.df = pd.read_csv(uploaded_file)
-            set_processed_df(st.session_state.df.copy())
-            st.session_state.prep_viz = None
-            for _k in ("prep_show_stats", "prep_show_dtypes"):  # toggle widget keys
-                st.session_state.pop(_k, None)
+            try:
+                new_df = read_dataset(uploaded_file.getvalue(), uploaded_file.name)
+            except ValueError as e:
+                # Not stored as the last file, so the error stays visible on
+                # reruns; any dataset loaded before stays in use.
+                st.error(f"Could not load **{uploaded_file.name}**: {e}")
+            else:
+                st.session_state._last_file_id = _file_id
+                st.session_state.df = new_df
+                set_processed_df(new_df.copy())
+                st.session_state.prep_viz = None
+                for _k in ("prep_show_stats", "prep_show_dtypes"):  # widget keys
+                    st.session_state.pop(_k, None)
 
     if st.session_state.df is None:
-        st.info("Upload a CSV file to get started.")
+        st.info("Upload a CSV or ARFF file to get started.")
         return
 
     df = st.session_state.processed_df

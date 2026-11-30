@@ -40,7 +40,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app opens at <http://localhost:8501>. Upload a CSV file in the **Preprocessing** tab to begin.
+The app opens at <http://localhost:8501>. Upload a CSV or ARFF file in the **Preprocessing** tab to begin.
 
 ## 4. Run the tests
 
@@ -53,7 +53,7 @@ The suite includes end-to-end tests that drive the whole app and takes about a m
 
 ## Example datasets
 
-Any CSV works. Datasets used during development:
+Any CSV works, and so does a Weka `.arff` file (numeric, nominal and date attributes; `?` is read as missing). Datasets used during development:
 
 | Dataset | Good for |
 |---|---|
@@ -75,4 +75,5 @@ python3 -c "from sklearn.datasets import load_iris; load_iris(as_frame=True).fra
 | `ModuleNotFoundError` on start | run `pip install -r requirements.txt` in the same Python environment as `streamlit` |
 | Port 8501 already in use | `streamlit run app.py --server.port 8502` |
 | "Feature columns contain missing values" | use **Preprocessing → Cleaning** before splitting |
+| "ARFF string attributes are not supported" | convert them with Weka's `StringToNominal` filter, or remove them |
 | Multinomial NB skipped | it needs non-negative features; use Min-Max scaling instead of Standardization |

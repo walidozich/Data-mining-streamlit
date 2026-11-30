@@ -1,6 +1,6 @@
 # DataMine Studio
 
-Interactive data-mining workbench built with Streamlit for the *Fouille de Données* module (USTHB, 2025-2026). Load any CSV and run the full pipeline without writing code: preprocessing, clustering, classification and linear regression.
+Interactive data-mining workbench built with Streamlit for the *Fouille de Données* module (USTHB, 2025-2026). Load any CSV or Weka ARFF file and run the full pipeline without writing code: preprocessing, clustering, classification and linear regression.
 
 Setup and run instructions: see [SETUP.md](SETUP.md). The full written report is in [report.pdf](report.pdf).
 
@@ -8,7 +8,7 @@ Setup and run instructions: see [SETUP.md](SETUP.md). The full written report is
 
 | Tab | What it does |
 |---|---|
-| **Preprocessing** | CSV import, then four sub-tabs: **Explore** (preview, descriptive statistics, data types), **Clean** (drop / mean / median / mode, disabled when nothing is missing), **Normalise** (Min-Max or Z-score; columns that look like class labels are left out by default), **Visualise** (boxplot, scatter, histogram, correlation heatmap) |
+| **Preprocessing** | CSV or ARFF import, then four sub-tabs: **Explore** (preview, descriptive statistics, data types), **Clean** (drop / mean / median / mode, disabled when nothing is missing), **Normalise** (Min-Max or Z-score; columns that look like class labels are left out by default), **Visualise** (boxplot, scatter, histogram, correlation heatmap) |
 | **Clustering** | K-Means, K-Medoids, AGNES, DIANA, DBSCAN, DENCLUE; elbow curve with automatic knee detection, silhouette score, dendrogram, PCA projection, side-by-side comparison of all six |
 | **Supervised Learning** | 9 classifiers ranked on one split, a detailed view per model (metrics, confusion matrix, model-specific diagnostics), and simple + multiple linear regression |
 
@@ -39,6 +39,7 @@ flowchart LR
         T3[Supervised tab]
         SS[(st.session_state)]
     end
+    IO[dataio.py<br/>CSV and ARFF reader]
     CL[clustering.py<br/>DIANA, DENCLUE, elbow knee]
     CF[classifiers.py<br/>k-NN, C4.5, CART, MLP helpers]
     RG[regression.py<br/>simple and multiple regression]
@@ -47,9 +48,11 @@ flowchart LR
     T1 -- writes processed_df --> SS
     SS -- processed_df --> T2
     SS -- processed_df --> T3
+    T1 --> IO
     T2 --> CL
     T3 --> CF
     T3 --> RG
+    IO --> SK
     CL --> SK
     CF --> SK
     RG --> SK
@@ -63,7 +66,7 @@ Every result is stored in `st.session_state` and re-rendered on each rerun. Any 
 
 ```mermaid
 flowchart TD
-    U[Upload CSV] --> SET[set_processed_df]
+    U[Upload CSV / ARFF] --> SET[set_processed_df]
     D[Drop rows / Fill missing / Normalise] --> SET
     SET --> PD[processed_df updated]
     SET --> CLR[clear derived results:<br/>elbow, clusters, comparison,<br/>train/test split, models, regression]
@@ -91,6 +94,7 @@ flowchart TD
 
 ```
 app.py              Streamlit UI (three tabs)
+dataio.py           CSV and ARFF reader
 clustering.py       hand-written clustering algorithms
 classifiers.py      hand-written / TP classifiers and helpers
 regression.py       linear regression (TP4)

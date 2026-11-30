@@ -15,25 +15,25 @@ de travail réutilisable pour vos futures analyses de données.
 2.1Volet 1 : Prétraitement (Preprocessing)
 Cette partie doit permettre de préparer le dataset avant toute analyse à travers diffe-
 rents boutons. Cette partie doit comprendre tous les traitement vu en TP :
-— Importation : Chargement de fichiers (bases).
-— Exploration : Affichage des statistiques descriptives et des types de données.
-— Nettoyage : Gestion des valeurs manquantes.
-— Normalisation : Mise à l’échelle des données (Min-Max Scaling ou Standardisa-
+- Importation : Chargement de fichiers (bases).
+- Exploration : Affichage des statistiques descriptives et des types de données.
+- Nettoyage : Gestion des valeurs manquantes.
+- Normalisation : Mise à l’échelle des données (Min-Max Scaling ou Standardisa-
 tion).
-— Visualisation : Affichage des Boxplots et des Scatter Plots.
+- Visualisation : Affichage des Boxplots et des Scatter Plots.
 2.2
 Volet 2 : Clustering
 Ce volet permet l’exploration de structures cachées dans les données :
-— Algorithmes : Implémentation de K-Means et du K medoids.
-— Paramétrage : Choix du nombre de clusters (coubre d’Elbow)k.
-— Évaluation : Calcul du score de Silhouette.
-— Visualisation : Projection des clusters en 2D (via PCA si nécessaire).
+- Algorithmes : Implémentation de K-Means et du K medoids.
+- Paramétrage : Choix du nombre de clusters (coubre d’Elbow)k.
+- Évaluation : Calcul du score de Silhouette.
+- Visualisation : Projection des clusters en 2D (via PCA si nécessaire).
 12.3
 Volet 3 : Apprentissage Supervisé (Classification)
 Ce volet concerne la construction et l’évaluation de modèles :
-— Partitionnement : Division du dataset en ensembles d’entraînement et de test.
-— Modèles : Intégration de modèles d’apprentissage.
-— Évaluation : Affichage de la Matrice de Confusion et calcul des métriques
+- Partitionnement : Division du dataset en ensembles d’entraînement et de test.
+- Modèles : Intégration de modèles d’apprentissage.
+- Évaluation : Affichage de la Matrice de Confusion et calcul des métriques
 (Accuracy, P recision, Recall, F 1-score).
 3
 Livrables et Évaluation

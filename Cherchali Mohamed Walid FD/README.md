@@ -8,9 +8,11 @@ Setup and run instructions: see [SETUP.md](SETUP.md). The full written report is
 
 | Tab | What it does |
 |---|---|
-| **Preprocessing** | CSV import, descriptive statistics, data types, missing-value handling (drop / mean / median / mode), Min-Max or Z-score normalisation, boxplot, scatter, histogram, correlation heatmap |
+| **Preprocessing** | CSV import, then four sub-tabs: **Explore** (preview, descriptive statistics, data types), **Clean** (drop / mean / median / mode, disabled when nothing is missing), **Normalise** (Min-Max or Z-score; columns that look like class labels are left out by default), **Visualise** (boxplot, scatter, histogram, correlation heatmap) |
 | **Clustering** | K-Means, K-Medoids, AGNES, DIANA, DBSCAN, DENCLUE; elbow curve with automatic knee detection, silhouette score, dendrogram, PCA projection, side-by-side comparison of all six |
 | **Supervised Learning** | 9 classifiers ranked on one split, a detailed view per model (metrics, confusion matrix, model-specific diagnostics), and simple + multiple linear regression |
+
+**Interface conventions:** solid red buttons run something (split, train, cluster, apply); plain buttons and toggles only change what is shown. Every change to the data is confirmed by a short notification, and the supervised target defaults to the last column.
 
 ### Classifiers
 

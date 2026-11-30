@@ -369,3 +369,65 @@ def test_fill_mean_applies_to_float32_columns():
     assert_no_exception(at)
     filled = at.session_state["processed_df"]["f32"]
     assert filled.iloc[2] == pytest.approx(5.0 / 3.0)  # mean, not mode (1.0)
+
+
+# ── UX: normalisation must not scale class labels by default ──────────────────
+
+
+def multiselect(at, label: str):
+    matches = [m for m in at.multiselect if m.label == label]
+    assert matches, f"multiselect {label!r} not rendered"
+    return matches[0]
+
+
+def test_normalisation_default_leaves_out_numeric_class_label():
+    from sklearn.datasets import load_iris
+
+    df = load_iris(as_frame=True).frame  # numeric "target" column: 0, 1, 2
+    at = start_app(df)
+    chosen = multiselect(at, "Columns to normalise").value
+    assert "target" not in chosen
+    assert set(chosen) == set(df.columns) - {"target"}
+
+
+def test_normalisation_default_keeps_continuous_columns(iris_df):
+    at = start_app(iris_df)
+    chosen = multiselect(at, "Columns to normalise").value
+    assert set(chosen) == set(iris_df.select_dtypes("number").columns)
+
+
+# ── UX: cleaning actions are disabled when there is nothing to clean ──────────
+
+
+def test_cleaning_buttons_disabled_without_missing_values(iris_df):
+    at = start_app(iris_df)
+    assert button(at, "Drop rows with NaN").disabled
+    assert button(at, "Fill Missing Values").disabled
+
+
+def test_cleaning_buttons_enabled_with_missing_values(iris_with_nan):
+    at = start_app(iris_with_nan)
+    assert not button(at, "Drop rows with NaN").disabled
+    assert not button(at, "Fill Missing Values").disabled
+
+
+# ── UX: only buttons that run something are primary ───────────────────────────
+
+
+def test_run_actions_are_primary_buttons(iris_df):
+    at = start_app(iris_df)
+    for label in ("Run Clustering", "Split Dataset", "Apply Normalisation"):
+        assert button(at, label).proto.type == "primary", label
+    assert button(at, "Generate").proto.type != "primary"
+
+
+def test_normalisation_confirms_with_toast(iris_df):
+    at = start_app(iris_df)
+    button(at, "Apply Normalisation").click().run()
+    assert_no_exception(at)
+    assert any("Min-Max Scaling applied to 4" in t.value for t in at.toast)
+
+
+def test_target_column_defaults_to_last_column(iris_df):
+    at = start_app(iris_df)
+    assert selectbox(at, "Target column").value == "species"

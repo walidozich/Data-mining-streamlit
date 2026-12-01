@@ -76,5 +76,6 @@ python3 -c "from sklearn.datasets import load_iris; load_iris(as_frame=True).fra
 | Port 8501 already in use | `streamlit run app.py --server.port 8502` |
 | "Feature columns contain missing values" | use **Preprocessing → Cleaning** before splitting |
 | Algorithm very slow, browser tab freezes or the app stops on a large file (e.g. MNIST, 70 000 rows) | **Preprocessing → Clean → Keep random rows** (10 000 suggested) before running anything; K-Medoids, AGNES and DIANA need an n × n distance matrix (39 GB at 70 000 rows) |
+| "Every point ended up in its own cluster" (DENCLUE, DBSCAN) | σ or ε is too small for the scale of the data: increase it, or normalise in **Preprocessing → Normalise** first (raw MNIST pixels go from 0 to 255) |
 | "ARFF string attributes are not supported" | convert them with Weka's `StringToNominal` filter, or remove them |
 | Multinomial NB skipped | it needs non-negative features; use Min-Max scaling instead of Standardization |

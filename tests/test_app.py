@@ -510,3 +510,33 @@ def test_restore_original_rows_after_sampling(iris_df):
     button(at, "Restore all rows").click().run()
     assert_no_exception(at)
     assert len(at.session_state["processed_df"]) == 150
+
+
+# ── Degenerate clustering (every point its own cluster) ──────────────────────
+
+
+def test_denclue_with_every_point_its_own_cluster_does_not_crash(iris_df):
+    # MNIST pixels (0-255) with the default sigma = 1 put each image in its own
+    # cluster; the silhouette score is then undefined and used to raise.
+    wide = iris_df.copy()
+    num = wide.columns[:4]
+    wide[num] = wide[num] * 1000
+    wide = wide.drop_duplicates(subset=list(num))
+    at = start_app(wide)
+    selectbox(at, "Algorithm").select("DENCLUE").run()
+    button(at, "Run Clustering").click().run()
+    assert_no_exception(at)
+    m = metrics(at)
+    assert int(m["Clusters found"]) == len(wide)
+    assert m["Silhouette Score"] == "N/A"
+    assert any("its own cluster" in w.value for w in at.warning)
+
+
+def test_compare_all_algorithms_survives_every_point_its_own_cluster(iris_df):
+    wide = iris_df.copy()
+    num = wide.columns[:4]
+    wide[num] = wide[num] * 1000
+    wide = wide.drop_duplicates(subset=list(num))
+    at = start_app(wide)
+    button(at, "Compare All Algorithms").click().run()
+    assert_no_exception(at)

@@ -173,9 +173,30 @@ def make_chart_fig(nrows=1, ncols=1, **kw):
     return fig, ax
 
 
+def silhouette_or_none(X: np.ndarray, labels: np.ndarray) -> float | None:
+    """Silhouette of the non-noise points, or None where it is undefined.
+
+    It needs 2 <= clusters <= points - 1: one cluster, or every point in its
+    own cluster (DENCLUE with a tiny sigma), has no silhouette.
+    """
+    valid = labels != -1
+    n_clusters = len(np.unique(labels[valid]))
+    if 2 <= n_clusters <= valid.sum() - 1:
+        return silhouette_score(X[valid], labels[valid])
+    return None
+
+
+CLUSTER_BARS_MAX = 30  # composition chart: show the largest clusters only
+
+
 def plot_clusters(components: np.ndarray, labels: np.ndarray, title: str):
     fig, ax = make_chart_fig(figsize=(7, 4.5))
     unique = np.unique(labels)
+    if len(unique) > len(PALETTE):  # one scatter call per cluster is too slow
+        colours = np.array(PALETTE)[np.searchsorted(unique, labels) % len(PALETTE)]
+        colours[labels == -1] = "#94A3B8"  # noise
+        ax.scatter(components[:, 0], components[:, 1], c=colours, s=20, alpha=0.85)
+        unique = []
     for i, uid in enumerate(unique):
         mask = labels == uid
         lbl = "Noise" if uid == -1 else f"Cluster {uid}"
@@ -1338,12 +1359,15 @@ def render_clustering():
         cm2.metric("Algorithm", s_algo)
         cm2.metric("Noise points", n_noise)
 
-        valid_mask = labels != -1
-        if len(np.unique(labels[valid_mask])) >= 2 and valid_mask.sum() >= 2:
-            sil = silhouette_score(X_clust[valid_mask], labels[valid_mask])
-            cm3.metric("Silhouette Score", f"{sil:.4f}")
-        else:
-            cm3.metric("Silhouette Score", "N/A")
+        sil = silhouette_or_none(X_clust, labels)
+        cm3.metric("Silhouette Score", "N/A" if sil is None else f"{sil:.4f}")
+        if n_found > 1 and n_found == len(labels) - n_noise:
+            st.warning(
+                "Every point ended up in its own cluster, so the silhouette is "
+                "undefined. The parameters do not match the scale of the data: "
+                "for DENCLUE increase σ, for DBSCAN increase ε, or normalise "
+                "the data first."
+            )
 
         st.divider()
         section("05", f"Cluster Visualisation: {s_algo} (PCA)")
@@ -1358,6 +1382,11 @@ def render_clustering():
             .rename_axis("Cluster")
             .reset_index(name="Size")
         )
+        if len(size_data) > CLUSTER_BARS_MAX:
+            st.caption(
+                f"{len(size_data):,} clusters: only the {CLUSTER_BARS_MAX} largest are drawn."
+            )
+            size_data = size_data.nlargest(CLUSTER_BARS_MAX, "Size", keep="first")
         size_data["Cluster"] = size_data["Cluster"].apply(
             lambda x: "Noise" if x == -1 else f"C{x}"
         )
@@ -1517,30 +1546,31 @@ def render_clustering():
                 continue
 
             _unique = np.unique(_lbl)
-            for j, uid in enumerate(_unique):
-                mask = _lbl == uid
-                lbl_txt = "Noise" if uid == -1 else f"C{uid}"
-                clr = "#94A3B8" if uid == -1 else PALETTE[j % len(PALETTE)]
-                ax_g.scatter(
-                    _comp2d_all[mask, 0],
-                    _comp2d_all[mask, 1],
-                    c=clr,
-                    label=lbl_txt,
-                    s=22,
-                    alpha=0.85,
-                    edgecolors="white",
-                    linewidths=0.3,
-                )
+            if len(_unique) > len(PALETTE):
+                # thousands of clusters: one scatter call, a colour per point
+                _clr = np.array(PALETTE)[np.searchsorted(_unique, _lbl) % len(PALETTE)]
+                _clr[_lbl == -1] = "#94A3B8"  # noise
+                ax_g.scatter(_comp2d_all[:, 0], _comp2d_all[:, 1], c=_clr, s=22)
+            else:
+                for j, uid in enumerate(_unique):
+                    mask = _lbl == uid
+                    lbl_txt = "Noise" if uid == -1 else f"C{uid}"
+                    clr = "#94A3B8" if uid == -1 else PALETTE[j % len(PALETTE)]
+                    ax_g.scatter(
+                        _comp2d_all[mask, 0],
+                        _comp2d_all[mask, 1],
+                        c=clr,
+                        label=lbl_txt,
+                        s=22,
+                        alpha=0.85,
+                        edgecolors="white",
+                        linewidths=0.3,
+                    )
 
             _valid = _lbl != -1
             _n_cl = len(np.unique(_lbl[_valid]))
-            _sil_txt = ""
-            if _n_cl >= 2 and _valid.sum() >= 2:
-                try:
-                    _sil = silhouette_score(X_clust[_valid], _lbl[_valid])
-                    _sil_txt = f"  ·  Silhouette = {_sil:.3f}"
-                except Exception:
-                    pass
+            _sil = silhouette_or_none(X_clust, _lbl)
+            _sil_txt = "" if _sil is None else f"  ·  Silhouette = {_sil:.3f}"
             ax_g.set_title(
                 f"{_name}  ·  {_n_cl} clusters{_sil_txt}",
                 fontsize=11,

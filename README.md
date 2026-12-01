@@ -12,7 +12,7 @@ Setup and run instructions: see [SETUP.md](SETUP.md). The full written report is
 | **Clustering** | K-Means, K-Medoids, AGNES, DIANA, DBSCAN, DENCLUE; elbow curve with automatic knee detection, silhouette score, dendrogram, PCA projection, side-by-side comparison of all six |
 | **Supervised Learning** | 9 classifiers ranked on one split, a detailed view per model (metrics, confusion matrix, model-specific diagnostics), and simple + multiple linear regression |
 
-**Interface conventions:** solid red buttons run something (split, train, cluster, apply); plain buttons and toggles only change what is shown. Every change to the data is confirmed by a short notification, and the supervised target defaults to the last column.
+**Interface conventions:** solid red buttons run something (split, train, cluster, apply); plain buttons and toggles only change what is shown. Every change to the data is confirmed by a short notification, and the supervised target defaults to the last column. While an algorithm runs, a spinner shows the elapsed time; **Compare All** buttons open a progress panel listing each model as it finishes, with its training time.
 
 ### Classifiers
 

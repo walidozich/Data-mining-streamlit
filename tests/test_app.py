@@ -431,3 +431,39 @@ def test_normalisation_confirms_with_toast(iris_df):
 def test_target_column_defaults_to_last_column(iris_df):
     at = start_app(iris_df)
     assert selectbox(at, "Target column").value == "species"
+
+
+# ── Run progress ─────────────────────────────────────────────────────────────
+
+
+def status_lines(status) -> list[str]:
+    return [m.value for m in status.markdown]
+
+
+def test_compare_all_models_shows_finished_progress_with_time_per_model(iris_df):
+    at = start_app(iris_df)
+    selectbox(at, "Target column").select("species").run()
+    button(at, "Split Dataset").click().run()
+    button(at, "Compare All Models").click().run()
+    assert_no_exception(at)
+    (status,) = at.status
+    assert status.state == "complete"
+    assert status.label.startswith("Trained 9 models in ")
+    lines = status_lines(status)
+    for name in ["Logistic Regression", "Random Forest", "k-NN", "CART", "MLP"]:
+        line = next(line for line in lines if name in line)
+        assert line.rstrip().endswith(" s")
+
+
+def test_compare_all_algorithms_shows_finished_progress_with_time_per_algorithm(
+    iris_df,
+):
+    at = start_app(iris_df)
+    button(at, "Compare All Algorithms").click().run()
+    assert_no_exception(at)
+    (status,) = at.status
+    assert status.state == "complete"
+    assert status.label.startswith("Ran 6 algorithms in ")
+    lines = status_lines(status)
+    for name in ALGOS:
+        assert any(name in line and line.rstrip().endswith(" s") for line in lines)

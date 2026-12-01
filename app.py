@@ -1,3 +1,4 @@
+import time
 import warnings
 
 import matplotlib.pyplot as plt
@@ -770,6 +771,11 @@ def looks_like_class_label(col: pd.Series) -> bool:
     return values.nunique() <= LABEL_MAX_VALUES and bool(np.all(np.mod(values, 1) == 0))
 
 
+def elapsed(since: float) -> str:
+    """Seconds since `since` (a time.perf_counter() value), e.g. '2.4 s'."""
+    return f"{time.perf_counter() - since:.1f} s"
+
+
 def notify_after_rerun(message: str):
     """Queue a toast for the next run (anything shown before st.rerun() is lost)."""
     st.session_state["_toast"] = message
@@ -1073,7 +1079,7 @@ def render_clustering():
         _btn_elbow = st.button("Recompute elbow", help="Recompute inertia for k = 1…K")
 
     if _need_recompute or _btn_elbow:
-        with st.spinner("Computing elbow curve…"):
+        with st.spinner("Computing elbow curve…", show_time=True):
             distortions = []
             for _k in range(1, max_k + 1):
                 _km = KMeans(n_clusters=_k, random_state=42, n_init="auto").fit(X_clust)
@@ -1204,7 +1210,7 @@ def render_clustering():
     # ── Dendrogram (hierarchical methods) ──
     if algo in ("AGNES", "DIANA"):
         if st.button("Show Dendrogram"):
-            with st.spinner("Computing dendrogram…"):
+            with st.spinner("Computing dendrogram…", show_time=True):
                 _sample = (
                     X_clust
                     if len(X_clust) <= 200
@@ -1240,7 +1246,7 @@ def render_clustering():
     section("04", "Run & Evaluate")
 
     if st.button("Run Clustering", type="primary"):
-        with st.spinner(f"Running {algo}…"):
+        with st.spinner(f"Running {algo}…", show_time=True):
             try:
                 if algo == "K-Means":
                     labels = KMeans(
@@ -1386,7 +1392,9 @@ def render_clustering():
         )
 
     if st.button("Compare All Algorithms", type="primary"):
-        with st.spinner("Running all 6 algorithms…"):
+        _start = time.perf_counter()
+        with st.status(f"Running {len(ALGOS)} algorithms…", expanded=True) as _status:
+            _bar = st.progress(0.0)
             _results: dict[str, np.ndarray | None] = {}
             _n_comp = min(2, min(X_clust.shape))
             if _n_comp < 2:
@@ -1394,7 +1402,11 @@ def render_clustering():
             else:
                 _comp2d_all = PCA(n_components=2).fit_transform(X_clust)
 
-            for _name in ALGOS:
+            for _i, _name in enumerate(ALGOS):
+                _bar.progress(
+                    _i / len(ALGOS), text=f"{_i + 1}/{len(ALGOS)} · running {_name}…"
+                )
+                _t = time.perf_counter()
                 try:
                     if _name == "K-Means":
                         _lbl = KMeans(
@@ -1420,9 +1432,19 @@ def render_clustering():
                         )
                     elif _name == "DENCLUE":
                         _lbl = denclue_clustering(X_clust, sigma=cmp_sigma)
-                except Exception:
+                except Exception as _e:
                     _lbl = None
+                    st.markdown(f"❌ {_name}: failed ({_e}), {elapsed(_t)}")
+                else:
+                    _mark = "⏭️" if _lbl is None else "✅"
+                    st.markdown(f"{_mark} {_name}: {elapsed(_t)}")
                 _results[_name] = _lbl
+            _bar.empty()
+            _status.update(
+                label=f"Ran {len(ALGOS)} algorithms in {elapsed(_start)}",
+                state="complete",
+                expanded=False,
+            )
 
             st.session_state.compare_results = _results
             st.session_state.compare_comp2d = _comp2d_all
@@ -1556,9 +1578,10 @@ def render_regression(df: pd.DataFrame):
             X, y, test_size=test_size, random_state=42
         )
         try:
-            res = fit_linear_regression(
-                X_tr, y_tr, X_te, y_te, simple_feature=simple_feature
-            )
+            with st.spinner("Fitting regression…", show_time=True):
+                res = fit_linear_regression(
+                    X_tr, y_tr, X_te, y_te, simple_feature=simple_feature
+                )
         except NotApplicableError as e:
             st.error(str(e))
             return
@@ -1866,17 +1889,30 @@ def render_classification(df: pd.DataFrame):
         _y_tr = st.session_state.y_train
         _y_te = st.session_state.y_test
         _results, _skipped = [], {}
-        with st.spinner("Training all models…"):
-            for _name in CLASSIFIERS:
+        _start = time.perf_counter()
+        _n = len(CLASSIFIERS)
+        with st.status(f"Training {_n} models…", expanded=True) as _status:
+            _bar = st.progress(0.0)
+            for _i, _name in enumerate(CLASSIFIERS):
+                _bar.progress(_i / _n, text=f"{_i + 1}/{_n} · training {_name}…")
+                _t = time.perf_counter()
                 try:
                     _yp, _, _extras = train_classifier(
                         _name, _X_tr, _y_tr, _X_te, _y_te, st.session_state.X_raw
                     )
                 except NotApplicableError as _e:
                     _skipped[_name] = str(_e)
+                    st.markdown(f"⏭️ {_name}: skipped, {elapsed(_t)}")
                     continue
+                st.markdown(f"✅ {_name}: {elapsed(_t)}")
                 _label = f"k-NN (k={_extras['best_k']})" if _name == "k-NN" else _name
                 _results.append({"Model": _label, **classification_metrics(_y_te, _yp)})
+            _bar.empty()
+            _status.update(
+                label=f"Trained {_n} models in {elapsed(_start)}",
+                state="complete",
+                expanded=False,
+            )
         _comp_df = (
             pd.DataFrame(_results)
             .sort_values("F1-Score", ascending=False)
@@ -1958,7 +1994,7 @@ def render_classification(df: pd.DataFrame):
         _y_tr = st.session_state.y_train
         _y_te = st.session_state.y_test
         try:
-            with st.spinner(f"Training {model_type}…"):
+            with st.spinner(f"Training {model_type}…", show_time=True):
                 _yp, _clf, _extras = train_classifier(
                     model_type, _X_tr, _y_tr, _X_te, _y_te, st.session_state.X_raw
                 )

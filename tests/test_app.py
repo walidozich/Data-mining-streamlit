@@ -467,3 +467,46 @@ def test_compare_all_algorithms_shows_finished_progress_with_time_per_algorithm(
     lines = status_lines(status)
     for name in ALGOS:
         assert any(name in line and line.rstrip().endswith(" s") for line in lines)
+
+
+# ── Random sample of rows ────────────────────────────────────────────────────
+
+
+def number_input(at, label: str):
+    matches = [w for w in at.number_input if w.label == label]
+    assert matches, f"number input {label!r} not rendered"
+    return matches[0]
+
+
+def test_keep_random_rows_shrinks_working_data_and_clears_results(iris_df):
+    at = start_app(iris_df)
+    selectbox(at, "Target column").select("species").run()
+    button(at, "Split Dataset").click().run()
+    number_input(at, "Rows to keep").set_value(40).run()
+    button(at, "Keep random rows").click().run()
+    assert_no_exception(at)
+    sample = at.session_state["processed_df"]
+    assert len(sample) == 40
+    assert sample.index.isin(iris_df.index).all() and sample.index.is_unique
+    assert at.session_state["X_train"] is None  # old split discarded
+    assert "Kept 40 random rows of 150" in at.toast[0].value
+
+
+def test_keep_random_rows_is_reproducible(iris_df):
+    runs = []
+    for _ in range(2):
+        at = start_app(iris_df)
+        number_input(at, "Rows to keep").set_value(30).run()
+        button(at, "Keep random rows").click().run()
+        runs.append(at.session_state["processed_df"].index.tolist())
+    assert runs[0] == runs[1]
+
+
+def test_restore_original_rows_after_sampling(iris_df):
+    at = start_app(iris_df)
+    assert not [b for b in at.button if b.label == "Restore all rows"]
+    number_input(at, "Rows to keep").set_value(30).run()
+    button(at, "Keep random rows").click().run()
+    button(at, "Restore all rows").click().run()
+    assert_no_exception(at)
+    assert len(at.session_state["processed_df"]) == 150

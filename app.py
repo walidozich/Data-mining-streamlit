@@ -292,6 +292,7 @@ CLASSIFIERS = [
     "MLP",
 ]
 KNN_MAX_K = 10
+SAMPLE_SUGGESTED = 10_000  # rows: every algorithm runs in minutes at this size
 
 
 def classification_metrics(y_true, y_pred) -> dict:
@@ -808,6 +809,7 @@ def render_preprocessing():
                 st.session_state.df = new_df
                 set_processed_df(new_df.copy())
                 st.session_state.prep_viz = None
+                st.session_state.pop("_before_sample", None)
                 for _k in ("prep_show_stats", "prep_show_dtypes"):  # widget keys
                     st.session_state.pop(_k, None)
 
@@ -907,6 +909,43 @@ def render_preprocessing():
                 set_processed_df(df_filled)
                 notify_after_rerun(f"Missing values filled using {fill_strategy}.")
                 st.rerun()
+
+        st.divider()
+        st.markdown("**Random sample of rows**")
+        st.caption(
+            "Large datasets make k-NN, CART, the MLP study and most clustering "
+            "algorithms slow or out of memory. Keep a random subset of rows instead "
+            f"(fixed seed, so the same rows each time). Suggested: {SAMPLE_SUGGESTED:,}."
+        )
+        col_s1, col_s2 = st.columns([1, 2])
+        with col_s1:
+            n_keep = st.number_input(
+                "Rows to keep",
+                min_value=1,
+                max_value=len(df),
+                value=min(SAMPLE_SUGGESTED, len(df)),
+                step=1000,
+            )
+        with col_s2:
+            st.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+            if st.button(
+                "Keep random rows", type="primary", disabled=n_keep >= len(df)
+            ):
+                st.session_state.setdefault("_before_sample", df)
+                set_processed_df(df.sample(n=int(n_keep), random_state=42))
+                notify_after_rerun(f"Kept {int(n_keep):,} random rows of {len(df):,}.")
+                st.rerun()
+        _full = st.session_state.get("_before_sample")
+        if _full is not None:
+            if st.button("Restore all rows"):
+                del st.session_state["_before_sample"]
+                set_processed_df(_full)
+                notify_after_rerun(f"Restored all {len(_full):,} rows.")
+                st.rerun()
+            st.caption(
+                "Restoring brings back the data as it was before sampling: "
+                "cleaning or normalisation done after sampling is undone."
+            )
 
     # ── Normalisation ──
     with t_norm:

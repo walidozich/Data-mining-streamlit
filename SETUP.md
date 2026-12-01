@@ -75,5 +75,6 @@ python3 -c "from sklearn.datasets import load_iris; load_iris(as_frame=True).fra
 | `ModuleNotFoundError` on start | run `pip install -r requirements.txt` in the same Python environment as `streamlit` |
 | Port 8501 already in use | `streamlit run app.py --server.port 8502` |
 | "Feature columns contain missing values" | use **Preprocessing → Cleaning** before splitting |
+| Algorithm very slow, browser tab freezes or the app stops on a large file (e.g. MNIST, 70 000 rows) | **Preprocessing → Clean → Keep random rows** (10 000 suggested) before running anything; K-Medoids, AGNES and DIANA need an n × n distance matrix (39 GB at 70 000 rows) |
 | "ARFF string attributes are not supported" | convert them with Weka's `StringToNominal` filter, or remove them |
 | Multinomial NB skipped | it needs non-negative features; use Min-Max scaling instead of Standardization |

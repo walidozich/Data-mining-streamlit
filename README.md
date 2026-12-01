@@ -8,7 +8,7 @@ Setup and run instructions: see [SETUP.md](SETUP.md). The full written report is
 
 | Tab | What it does |
 |---|---|
-| **Preprocessing** | CSV or ARFF import, then four sub-tabs: **Explore** (preview, descriptive statistics, data types), **Clean** (drop / mean / median / mode, disabled when nothing is missing), **Normalise** (Min-Max or Z-score; columns that look like class labels are left out by default), **Visualise** (boxplot, scatter, histogram, correlation heatmap) |
+| **Preprocessing** | CSV or ARFF import, then four sub-tabs: **Explore** (preview, descriptive statistics, data types), **Clean** (drop / mean / median / mode, disabled when nothing is missing; **keep N random rows** for large datasets, with a restore button), **Normalise** (Min-Max or Z-score; columns that look like class labels are left out by default), **Visualise** (boxplot, scatter, histogram, correlation heatmap) |
 | **Clustering** | K-Means, K-Medoids, AGNES, DIANA, DBSCAN, DENCLUE; elbow curve with automatic knee detection, silhouette score, dendrogram, PCA projection, side-by-side comparison of all six |
 | **Supervised Learning** | 9 classifiers ranked on one split, a detailed view per model (metrics, confusion matrix, model-specific diagnostics), and simple + multiple linear regression |
 

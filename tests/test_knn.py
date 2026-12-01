@@ -79,3 +79,18 @@ def test_knn_iris_accuracy():
 def test_knn_rejects_k_larger_than_training_set():
     with pytest.raises(ValueError):
         KNNClassifier(k=5).fit(np.zeros((3, 2)), np.array([0, 1, 0]))
+
+
+def test_neighbours_in_batches_match_one_full_distance_matrix():
+    # Large test sets are processed a few rows at a time so the full
+    # (n_test, n_train) matrix never has to fit in memory; results must not change.
+    X, y = load_iris(return_X_y=True)
+    X_tr, X_te, y_tr, _ = train_test_split(X, y, test_size=0.4, random_state=1)
+    model = KNNClassifier(k=10).fit(X_tr, y_tr)
+    Z_te = (X_te - model.mu_) / model.sigma_
+    full = predict_knn(euclidean_distances(Z_te, model.X_), y_tr, 7)
+    nbrs = model.neighbours(X_te, batch_size=7)
+    assert nbrs.shape == (len(X_te), 10)
+    model.k = 7
+    assert model.predict_from_neighbours(nbrs).tolist() == full.tolist()
+    assert model.predict(X_te).tolist() == full.tolist()

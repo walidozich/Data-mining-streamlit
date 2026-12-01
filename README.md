@@ -18,7 +18,7 @@ Setup and run instructions: see [SETUP.md](SETUP.md). The full written report is
 
 | Model | Implementation | Model-specific view |
 |---|---|---|
-| k-NN | hand-written (TP1) | metrics for k = 1..10, best k by precision |
+| k-NN | hand-written (TP1) | metrics for k = 1..10, best k by precision; distances computed 500 test rows at a time so large datasets fit in memory |
 | Gaussian / Multinomial Naive Bayes | scikit-learn (TP2/3) | the two variants side by side |
 | C4.5 | hand-written (TP3) | gain ratio, pessimistic pruning, pruned vs unpruned, tree drawing |
 | CART | scikit-learn (TP3) | `ccp_alpha` chosen by stratified CV, alpha curve, tree drawing |

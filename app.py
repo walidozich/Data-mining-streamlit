@@ -316,19 +316,19 @@ def train_classifier(name: str, X_tr, y_tr, X_te, y_te, X_raw=None):
         # TP1: try k = 1..10, keep the k with the highest precision.
         max_k = min(KNN_MAX_K, len(X_tr))
         model = KNNClassifier(k=max_k).fit(X_tr, y_tr)
-        dist = model.distances(X_te)
+        nbrs = model.neighbours(X_te)
         sweep = []
         for k in range(1, max_k + 1):
             model.k = k
             sweep.append(
                 {
                     "k": k,
-                    **classification_metrics(y_te, model.predict_from_distances(dist)),
+                    **classification_metrics(y_te, model.predict_from_neighbours(nbrs)),
                 }
             )
         model.k = best_k(sweep)
         extras = {"knn_sweep": sweep, "best_k": model.k}
-        return model.predict_from_distances(dist), model, extras
+        return model.predict_from_neighbours(nbrs), model, extras
 
     if name in ("Gaussian NB", "Multinomial NB"):
         # TP2/3: both variants trained on the same split, shown side by side.

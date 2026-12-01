@@ -50,6 +50,9 @@ def order_class_labels(labels) -> list[str]:
 # ── k-NN (TP1) ────────────────────────────────────────────────────────────────
 
 
+KNN_BATCH_ROWS = 500  # test rows per distance batch: 500 x 56 000 floats = 224 MB
+
+
 def euclidean_distances(X_test: np.ndarray, X_train: np.ndarray) -> np.ndarray:
     """(n_test, n_train) matrix of Euclidean distances.
 
@@ -71,7 +74,11 @@ def predict_knn(dist: np.ndarray, y_train: np.ndarray, k: int) -> np.ndarray:
     On a tie, the class of the nearest neighbour among the tied classes wins.
     """
     order = np.argsort(dist, axis=1, kind="stable")[:, :k]
-    neighbour_labels = y_train[order]
+    return vote(y_train[order])
+
+
+def vote(neighbour_labels: np.ndarray) -> np.ndarray:
+    """One prediction per row of labels, nearest neighbour first (see predict_knn)."""
     preds = []
     for labels in neighbour_labels:
         values, counts = np.unique(labels, return_counts=True)
@@ -108,16 +115,30 @@ class KNNClassifier:
         self.y_ = np.asarray(y)
         return self
 
-    def distances(self, X) -> np.ndarray:
-        X = (np.asarray(X, dtype=float) - self.mu_) / self.sigma_
-        return euclidean_distances(X, self.X_)
+    def neighbours(self, X, batch_size: int = KNN_BATCH_ROWS) -> np.ndarray:
+        """Indices of the `k` nearest training rows of each row of X, nearest first.
 
-    def predict_from_distances(self, dist: np.ndarray) -> np.ndarray:
-        """Predict from a precomputed `distances(X)` matrix (lets a k sweep reuse it)."""
-        return predict_knn(dist, self.y_, self.k)
+        Distances are computed `batch_size` test rows at a time: on MNIST the
+        full 14 000 x 56 000 matrix (6 GB, plus temporaries) does not fit in memory.
+        """
+        X = (np.asarray(X, dtype=float) - self.mu_) / self.sigma_
+        return np.vstack(
+            [
+                np.argsort(
+                    euclidean_distances(X[i : i + batch_size], self.X_),
+                    axis=1,
+                    kind="stable",
+                )[:, : self.k]
+                for i in range(0, len(X), batch_size)
+            ]
+        )
+
+    def predict_from_neighbours(self, nbrs: np.ndarray) -> np.ndarray:
+        """Vote among the first `k` columns of `neighbours(X)` (lets a k sweep reuse it)."""
+        return vote(self.y_[nbrs[:, : self.k]])
 
     def predict(self, X) -> np.ndarray:
-        return self.predict_from_distances(self.distances(X))
+        return self.predict_from_neighbours(self.neighbours(X))
 
 
 # ── C4.5 (TP3) ────────────────────────────────────────────────────────────────

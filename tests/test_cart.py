@@ -46,3 +46,31 @@ def test_cart_folds_shrink_for_small_classes():
     y = np.array(["a"] * 37 + ["b"] * 3)
     result = fit_cart_ccp(X, y, random_state=0)
     assert result["n_folds"] == 3
+
+
+def test_cart_keeps_every_candidate_alpha_on_small_data_like_the_notebook():
+    # TP3 notebook: every alpha of the pruning path except the last (root only)
+    from sklearn.tree import DecisionTreeClassifier
+
+    X, y = load_iris(return_X_y=True)
+    path = DecisionTreeClassifier(random_state=0).cost_complexity_pruning_path(X, y)
+    result = fit_cart_ccp(X, y, random_state=0)
+    np.testing.assert_array_equal(result["alphas"], path.ccp_alphas[:-1])
+
+
+def test_cart_caps_candidate_alphas_on_long_pruning_paths():
+    # digits has a 151-alpha path; trying them all is what made MNIST (3062
+    # alphas x 6 folds) run for hours. Candidates are spread over the whole path.
+    from classifiers import CART_MAX_ALPHAS
+    from sklearn.datasets import load_digits
+    from sklearn.tree import DecisionTreeClassifier
+
+    X, y = load_digits(return_X_y=True)
+    full = DecisionTreeClassifier(random_state=0).cost_complexity_pruning_path(X, y)
+    result = fit_cart_ccp(X, y, random_state=0)
+    alphas = result["alphas"]
+    assert len(alphas) == CART_MAX_ALPHAS
+    assert alphas[0] == full.ccp_alphas[0]  # least pruning
+    assert alphas[-1] == full.ccp_alphas[-2]  # most pruning short of the root
+    assert np.all(np.diff(alphas) >= 0)  # the path is sorted
+    assert result["pruned"].score(X, y) > 0.8

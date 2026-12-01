@@ -381,6 +381,7 @@ class C45Classifier:
 # ── CART (TP3) ────────────────────────────────────────────────────────────────
 
 CART_FOLDS = 6
+CART_MAX_ALPHAS = 20  # MNIST's pruning path has 3062 alphas: 6 folds each = 80 h
 
 
 def select_ccp_alpha(alphas: np.ndarray, scores: np.ndarray) -> float:
@@ -402,6 +403,10 @@ def fit_cart_ccp(X, y, random_state: int = 42) -> dict:
     alphas = path.ccp_alphas[:-1]
     if len(alphas) == 0:  # the full tree is already a single leaf
         alphas = path.ccp_alphas[:1]
+    if len(alphas) > CART_MAX_ALPHAS:  # evenly spread over the path, ends included
+        alphas = alphas[
+            np.linspace(0, len(alphas) - 1, CART_MAX_ALPHAS).round().astype(int)
+        ]
     # stratified folds need at least n_folds rows of every class
     n_folds = int(min(CART_FOLDS, np.unique(y, return_counts=True)[1].min()))
     if n_folds < 2:
@@ -419,6 +424,7 @@ def fit_cart_ccp(X, y, random_state: int = 42) -> dict:
                     X,
                     y,
                     cv=folds,
+                    n_jobs=-1,  # folds in parallel
                 ).mean()
                 for a in alphas
             ]
